@@ -5,6 +5,7 @@
 
 use ed25519_dalek::SigningKey;
 use hub::dsse::TufRoleDelegation;
+use hub::ops::{presign_from_env, publish_catalog_from_files};
 use hub::publish::emit_static_hub_dir;
 use hub::tuf::{
     HUB_MAX_SNAPSHOT_BYTES, HUB_SNAPSHOT_SCHEMA_VERSION, HubArtifactClass, HubManifest,
@@ -30,6 +31,10 @@ fn print_help() {
     println!("Usage:");
     println!(
         "  srx-hub verify --snapshot <path> --root <path> [--allow-wasi-plugins] [--now-utc <secs>]"
+    );
+    println!("  srx-hub publish --catalog <path> --keys-dir <dir> --out <dir> [--now-utc <secs>]");
+    println!(
+        "  srx-hub presign --host <host> --path </bucket/key> [--region auto] --amz-date <YYYYMMDDTHHMMSSZ> [--expires <secs>]"
     );
     println!("  srx-hub demo-publish --out <dir>");
 }
@@ -111,6 +116,92 @@ fn main() -> ExitCode {
                         v.snapshot.version,
                         v.manifests.len()
                     );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "publish" => {
+            let mut catalog: Option<PathBuf> = None;
+            let mut keys_dir: Option<PathBuf> = None;
+            let mut out_dir: Option<PathBuf> = None;
+            let mut now_utc: i64 = 1_800_000_000;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--catalog" => catalog = args.next().map(PathBuf::from),
+                    "--keys-dir" => keys_dir = args.next().map(PathBuf::from),
+                    "--out" => out_dir = args.next().map(PathBuf::from),
+                    "--now-utc" => {
+                        if let Some(raw) = args.next()
+                            && let Ok(parsed) = raw.parse::<i64>()
+                        {
+                            now_utc = parsed;
+                        }
+                    }
+                    other => {
+                        eprintln!("error: unknown flag '{other}'");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            let (Some(cat_path), Some(kdir), Some(out)) = (catalog, keys_dir, out_dir) else {
+                eprintln!("error: --catalog, --keys-dir, and --out are required");
+                return ExitCode::FAILURE;
+            };
+            match publish_catalog_from_files(&cat_path, &kdir, &out, now_utc) {
+                Ok(bytes) => {
+                    println!("published signed hub to {} ({bytes} bytes)", out.display());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "presign" => {
+            let mut host: Option<String> = None;
+            let mut path: Option<String> = None;
+            let mut region = "auto".to_owned();
+            let mut amz_date: Option<String> = None;
+            let mut expires_secs: u32 = 900;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--host" => host = args.next(),
+                    "--path" => path = args.next(),
+                    "--region" => {
+                        if let Some(r) = args.next() {
+                            region = r;
+                        }
+                    }
+                    "--amz-date" => amz_date = args.next(),
+                    "--expires" => {
+                        if let Some(raw) = args.next() {
+                            match raw.parse::<u32>() {
+                                Ok(v) => expires_secs = v,
+                                Err(_) => {
+                                    eprintln!("error: invalid --expires value '{raw}'");
+                                    return ExitCode::FAILURE;
+                                }
+                            }
+                        }
+                    }
+                    other => {
+                        eprintln!("error: unknown flag '{other}'");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            let (Some(h), Some(p), Some(d)) = (host, path, amz_date) else {
+                eprintln!("error: --host, --path, and --amz-date are required");
+                return ExitCode::FAILURE;
+            };
+            match presign_from_env(&h, &p, &region, &d, expires_secs, |k| std::env::var(k).ok()) {
+                Ok(url) => {
+                    println!("{url}");
                     ExitCode::SUCCESS
                 }
                 Err(e) => {

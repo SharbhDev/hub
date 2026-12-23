@@ -1,0 +1,320 @@
+//! File-based catalog publisher and env-only R2 SigV4 presigner for `srx-hub` operators.
+
+use crate::dsse::TufRoleDelegation;
+use crate::publish::emit_static_hub_dir;
+use crate::sigv4::{SigV4Error, SigV4PresignRequest, presign_r2_get_url};
+use crate::tuf::{
+    HUB_SNAPSHOT_SCHEMA_VERSION, HubArtifactClass, HubError, HubManifest, HubSnapshotSigningKeys,
+    HubSnapshotVersions, HubVerifyOptions, TufClientState, TufRevocationMetadata, TufRootMetadata,
+    build_signed_hub_snapshot, verify_static_hub_snapshot,
+};
+use ed25519_dalek::SigningKey;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+use thiserror::Error;
+use zeroize::Zeroizing;
+
+pub const R2_ACCESS_KEY_ENV: &str = "SRX_HUB_R2_ACCESS_KEY_ID";
+pub const R2_SECRET_KEY_ENV: &str = "SRX_HUB_R2_SECRET_ACCESS_KEY";
+
+const fn default_one() -> u8 {
+    1
+}
+
+/// Errors emitted by `srx-hub` operator publish and presign commands.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum HubOpsError {
+    #[error("I/O error on '{path}': {detail}")]
+    Io { path: String, detail: String },
+    #[error("invalid catalog JSON: {detail}")]
+    Parse { detail: String },
+    #[error(transparent)]
+    Hub(#[from] HubError),
+    #[error(transparent)]
+    SigV4(#[from] SigV4Error),
+    #[error("symlink rejected for '{path}'")]
+    SymlinkRejected { path: String },
+    #[error("signing key file '{path}' has unsafe permissions {mode:#o}; require 0600 or stricter")]
+    UnsafeKeyFilePermissions { path: String, mode: u32 },
+    #[error("invalid 64-character lowercase hex signing key seed in '{path}'")]
+    InvalidKeySeed { path: String },
+    #[error("missing signing key file '{path}'")]
+    MissingKeyFile { path: String },
+    #[error("missing required environment variable '{name}'")]
+    MissingEnvVar { name: &'static str },
+    #[error("environment variable '{name}' must not be empty")]
+    EmptyEnvVar { name: &'static str },
+}
+
+/// Declarative JSON input for `srx-hub publish`. Contains zero private keys.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogPublishSpec {
+    pub root_version: u64,
+    pub snapshot_version: u64,
+    pub timestamp_version: u64,
+    pub revocation_epoch: u64,
+    pub expires_utc_secs: i64,
+    #[serde(default = "default_one")]
+    pub root_threshold: u8,
+    pub root_key_ids: Vec<String>,
+    pub target_delegations: BTreeMap<HubArtifactClass, TufRoleDelegation>,
+    #[serde(default)]
+    pub revoked_key_ids: Vec<String>,
+    #[serde(default)]
+    pub revoked_manifest_sha256s: Vec<String>,
+    pub manifests: Vec<HubManifest>,
+}
+
+fn check_no_symlink(path: &Path) -> Result<fs::Metadata, HubOpsError> {
+    let meta = fs::symlink_metadata(path).map_err(|e| HubOpsError::Io {
+        path: path.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(HubOpsError::SymlinkRejected {
+            path: path.display().to_string(),
+        });
+    }
+    Ok(meta)
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    }
+}
+
+fn key_hex(sk: &SigningKey) -> String {
+    sk.verifying_key()
+        .to_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Loads a restricted (`0600` on Unix) 64-character hex Ed25519 signing seed from disk.
+pub fn load_signing_key_file(path: &Path) -> Result<SigningKey, HubOpsError> {
+    if !path.exists() && fs::symlink_metadata(path).is_err() {
+        return Err(HubOpsError::MissingKeyFile {
+            path: path.display().to_string(),
+        });
+    }
+    let meta = check_no_symlink(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o777;
+        if (mode & 0o077) != 0 {
+            return Err(HubOpsError::UnsafeKeyFilePermissions {
+                path: path.display().to_string(),
+                mode,
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = meta;
+
+    let raw = Zeroizing::new(fs::read_to_string(path).map_err(|e| HubOpsError::Io {
+        path: path.display().to_string(),
+        detail: e.to_string(),
+    })?);
+    let trimmed = raw.trim();
+    if trimmed.len() != 64 {
+        return Err(HubOpsError::InvalidKeySeed {
+            path: path.display().to_string(),
+        });
+    }
+    let bytes = trimmed.as_bytes();
+    let mut seed = Zeroizing::new([0u8; 32]);
+    for (i, slot) in seed.iter_mut().enumerate() {
+        let hi = hex_nibble(bytes[i * 2]).ok_or_else(|| HubOpsError::InvalidKeySeed {
+            path: path.display().to_string(),
+        })?;
+        let lo = hex_nibble(bytes[i * 2 + 1]).ok_or_else(|| HubOpsError::InvalidKeySeed {
+            path: path.display().to_string(),
+        })?;
+        *slot = (hi << 4) | lo;
+    }
+    Ok(SigningKey::from_bytes(&seed))
+}
+
+fn validate_key_id(key_id: &str) -> Result<(), HubOpsError> {
+    if key_id.is_empty()
+        || key_id.contains(['/', '\\', '\0'])
+        || key_id == "."
+        || key_id == ".."
+        || key_id.contains("..")
+    {
+        return Err(HubOpsError::Parse {
+            detail: format!("unsafe key_id '{key_id}'"),
+        });
+    }
+    Ok(())
+}
+
+/// Builds, self-verifies, and emits a static Hub directory from a JSON catalog and key folder.
+pub fn publish_catalog_from_files(
+    catalog_path: &Path,
+    keys_dir: &Path,
+    out_dir: &Path,
+    now_utc: i64,
+) -> Result<usize, HubOpsError> {
+    let _ = check_no_symlink(catalog_path)?;
+    let _ = check_no_symlink(keys_dir)?;
+    let raw = fs::read_to_string(catalog_path).map_err(|e| HubOpsError::Io {
+        path: catalog_path.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    let spec: CatalogPublishSpec = serde_json::from_str(&raw).map_err(|e| HubOpsError::Parse {
+        detail: e.to_string(),
+    })?;
+
+    let mut needed_ids = BTreeSet::new();
+    for id in &spec.root_key_ids {
+        validate_key_id(id)?;
+        needed_ids.insert(id.clone());
+    }
+    for delegation in spec.target_delegations.values() {
+        for id in &delegation.key_ids {
+            validate_key_id(id)?;
+            needed_ids.insert(id.clone());
+        }
+    }
+
+    let mut loaded_keys = BTreeMap::new();
+    let mut public_keys = BTreeMap::new();
+    for id in &needed_ids {
+        let key_path = keys_dir.join(format!("{id}.key"));
+        let sk = load_signing_key_file(&key_path)?;
+        public_keys.insert(id.clone(), key_hex(&sk));
+        loaded_keys.insert(id.clone(), sk);
+    }
+
+    let root_del = TufRoleDelegation {
+        threshold: spec.root_threshold,
+        key_ids: spec.root_key_ids.clone(),
+    };
+    let root = TufRootMetadata {
+        schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
+        version: spec.root_version,
+        expires_utc_secs: spec.expires_utc_secs,
+        keys: public_keys,
+        root: root_del.clone(),
+        timestamp: root_del.clone(),
+        snapshot: root_del.clone(),
+        revocation: root_del,
+        targets: spec.target_delegations.clone(),
+    };
+    let rev = TufRevocationMetadata {
+        epoch: spec.revocation_epoch,
+        expires_utc_secs: spec.expires_utc_secs,
+        revoked_key_ids: spec.revoked_key_ids,
+        revoked_manifest_sha256s: spec.revoked_manifest_sha256s,
+    };
+
+    let root_signers: Vec<(&str, &SigningKey)> = spec
+        .root_key_ids
+        .iter()
+        .filter_map(|id| loaded_keys.get(id).map(|sk| (id.as_str(), sk)))
+        .collect();
+    let mut target_signers: BTreeMap<HubArtifactClass, Vec<(&str, &SigningKey)>> = BTreeMap::new();
+    let mut targets_versions = BTreeMap::new();
+    for (class, delegation) in &spec.target_delegations {
+        let signers: Vec<(&str, &SigningKey)> = delegation
+            .key_ids
+            .iter()
+            .filter_map(|id| loaded_keys.get(id).map(|sk| (id.as_str(), sk)))
+            .collect();
+        target_signers.insert(*class, signers);
+        targets_versions.insert(*class, spec.snapshot_version);
+    }
+
+    let snap = build_signed_hub_snapshot(
+        &root,
+        &rev,
+        &spec.manifests,
+        &HubSnapshotVersions {
+            generated_utc_secs: now_utc,
+            expires_utc_secs: spec.expires_utc_secs,
+            timestamp_version: spec.timestamp_version,
+            snapshot_version: spec.snapshot_version,
+            targets_versions,
+        },
+        &HubSnapshotSigningKeys {
+            root: root_signers.clone(),
+            timestamp: root_signers.clone(),
+            snapshot: root_signers.clone(),
+            revocation: root_signers,
+            targets: target_signers,
+        },
+    )?;
+
+    let snap_bytes = serde_json::to_vec(&snap).map_err(|e| {
+        HubOpsError::Hub(HubError::InvalidMetadata {
+            detail: e.to_string(),
+        })
+    })?;
+    let allow_wasi_plugins = spec
+        .manifests
+        .iter()
+        .any(|m| m.class == HubArtifactClass::WasiPlugin);
+    verify_static_hub_snapshot(
+        &snap_bytes,
+        &root,
+        &TufClientState::default(),
+        now_utc,
+        HubVerifyOptions { allow_wasi_plugins },
+    )?;
+
+    Ok(emit_static_hub_dir(out_dir, &root, &snap)?)
+}
+
+/// Generates a SigV4 presigned `GET` URL reading R2 credentials strictly from environment vars.
+pub fn presign_from_env<F>(
+    host: &str,
+    path: &str,
+    region: &str,
+    amz_date: &str,
+    expires_secs: u32,
+    env_lookup: F,
+) -> Result<String, HubOpsError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let access_key = env_lookup(R2_ACCESS_KEY_ENV).ok_or(HubOpsError::MissingEnvVar {
+        name: R2_ACCESS_KEY_ENV,
+    })?;
+    if access_key.trim().is_empty() {
+        return Err(HubOpsError::EmptyEnvVar {
+            name: R2_ACCESS_KEY_ENV,
+        });
+    }
+    let secret_key = Zeroizing::new(env_lookup(R2_SECRET_KEY_ENV).ok_or(
+        HubOpsError::MissingEnvVar {
+            name: R2_SECRET_KEY_ENV,
+        },
+    )?);
+    if secret_key.trim().is_empty() {
+        return Err(HubOpsError::EmptyEnvVar {
+            name: R2_SECRET_KEY_ENV,
+        });
+    }
+    let secret_trimmed = Zeroizing::new(secret_key.trim().to_owned());
+    let url = presign_r2_get_url(&SigV4PresignRequest {
+        host,
+        path,
+        region,
+        service: "s3",
+        access_key_id: access_key.trim(),
+        secret_access_key: &secret_trimmed,
+        amz_date,
+        expires_secs,
+    })?;
+    Ok(url)
+}

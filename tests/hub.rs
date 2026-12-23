@@ -1,5 +1,9 @@
 use ed25519_dalek::SigningKey;
 use hub::dsse::{DsseError, TufRoleDelegation, sign_dsse_envelope};
+use hub::ops::{
+    CatalogPublishSpec, HubOpsError, R2_ACCESS_KEY_ENV, R2_SECRET_KEY_ENV, presign_from_env,
+    publish_catalog_from_files,
+};
 use hub::publish::{HUB_PAGES_HEADERS, emit_static_hub_dir};
 use hub::sigv4::{SigV4Error, SigV4PresignRequest, presign_r2_get_url};
 use hub::tuf::{
@@ -251,4 +255,162 @@ fn sigv4_presigner_is_deterministic_and_bounds_expiry() {
         presign_r2_get_url(&bad),
         Err(SigV4Error::InvalidExpiry)
     ));
+}
+
+#[test]
+fn ops_publish_static_html_escaping_and_env_only_presign() {
+    let dir = std::env::temp_dir().join(format!("srx_hub_ops_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let keys_dir = dir.join("keys");
+    let out_dir = dir.join("dist");
+    std::fs::create_dir_all(&keys_dir).unwrap_or_else(|e| panic!("mkdir keys: {e}"));
+
+    let root_key_path = keys_dir.join("root-1.key");
+    let theme_key_path = keys_dir.join("theme-1.key");
+    std::fs::write(&root_key_path, format!("{}\n", "01".repeat(32)))
+        .unwrap_or_else(|e| panic!("write root key: {e}"));
+    std::fs::write(&theme_key_path, format!("{}\n", "02".repeat(32)))
+        .unwrap_or_else(|e| panic!("write theme key: {e}"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&root_key_path, std::fs::Permissions::from_mode(0o644))
+            .unwrap_or_else(|e| panic!("chmod 644: {e}"));
+        std::fs::set_permissions(&theme_key_path, std::fs::Permissions::from_mode(0o600))
+            .unwrap_or_else(|e| panic!("chmod 600: {e}"));
+    }
+
+    let mut target_delegations = BTreeMap::new();
+    target_delegations.insert(
+        HubArtifactClass::Theme,
+        TufRoleDelegation {
+            threshold: 1,
+            key_ids: vec!["theme-1".to_owned()],
+        },
+    );
+    let spec = CatalogPublishSpec {
+        root_version: 1,
+        snapshot_version: 1,
+        timestamp_version: 1,
+        revocation_epoch: 1,
+        expires_utc_secs: 2_000_000_000,
+        root_threshold: 1,
+        root_key_ids: vec!["root-1".to_owned()],
+        target_delegations,
+        revoked_key_ids: vec![],
+        revoked_manifest_sha256s: vec![],
+        manifests: vec![HubManifest {
+            schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
+            id: "themes/dark<script>&test".to_owned(),
+            class: HubArtifactClass::Theme,
+            version: "1.0.0".to_owned(),
+            license_spdx: "MIT".to_owned(),
+            sha256: sha256_hex_lower(b"theme-bytes"),
+            byte_size: 512,
+            chunk_size: 0,
+            chunk_sha256s: vec![],
+            mirrors: vec![MirrorLocator {
+                url: "https://hub.sharbh.dev/objects/themes/dark.toml".to_owned(),
+                commit_oid: None,
+                provider: "r2".to_owned(),
+            }],
+            canonical_chat_template: None,
+            is_blind_holdout: false,
+            wasi_capability_proof: None,
+        }],
+    };
+    let catalog_path = dir.join("catalog.json");
+    std::fs::write(
+        &catalog_path,
+        serde_json::to_vec_pretty(&spec).unwrap_or_default(),
+    )
+    .unwrap_or_else(|e| panic!("write catalog: {e}"));
+
+    // Unsafe 0o644 key file must be rejected on Unix.
+    #[cfg(unix)]
+    assert!(matches!(
+        publish_catalog_from_files(&catalog_path, &keys_dir, &out_dir, 1_800_000_000),
+        Err(HubOpsError::UnsafeKeyFilePermissions { .. })
+    ));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&root_key_path, std::fs::Permissions::from_mode(0o600))
+            .unwrap_or_else(|e| panic!("chmod 600: {e}"));
+    }
+
+    let snap_len = publish_catalog_from_files(&catalog_path, &keys_dir, &out_dir, 1_800_000_000)
+        .unwrap_or_else(|e| panic!("publish failed: {e}"));
+    assert!(snap_len > 0);
+    for f in [
+        "root.json",
+        "snapshot.json",
+        "index.json",
+        "index.html",
+        "style.css",
+        "_headers",
+    ] {
+        assert!(out_dir.join(f).is_file(), "missing emitted file {f}");
+    }
+
+    let html = std::fs::read_to_string(out_dir.join("index.html"))
+        .unwrap_or_else(|e| panic!("read html: {e}"));
+    let lower = html.to_ascii_lowercase();
+    assert!(!lower.contains("<script"));
+    assert!(!lower.contains("style="));
+    assert!(html.contains("themes/dark&lt;script&gt;&amp;test"));
+    assert!(html.contains("srx hub verify --snapshot snapshot.json --root root.json"));
+
+    let headers = std::fs::read_to_string(out_dir.join("_headers"))
+        .unwrap_or_else(|e| panic!("read headers: {e}"));
+    assert!(headers.contains("style-src 'self'"));
+
+    let snap_bytes =
+        std::fs::read(out_dir.join("snapshot.json")).unwrap_or_else(|e| panic!("read snap: {e}"));
+    let root_bytes =
+        std::fs::read(out_dir.join("root.json")).unwrap_or_else(|e| panic!("read root: {e}"));
+    let root: TufRootMetadata =
+        serde_json::from_slice(&root_bytes).unwrap_or_else(|e| panic!("parse root: {e}"));
+    assert!(
+        verify_static_hub_snapshot(
+            &snap_bytes,
+            &root,
+            &TufClientState::default(),
+            1_800_000_001,
+            HubVerifyOptions {
+                allow_wasi_plugins: false,
+            },
+        )
+        .is_ok()
+    );
+
+    // Env-only presign rejects missing credentials and succeeds when set.
+    assert!(matches!(
+        presign_from_env(
+            "bucket.r2.cloudflarestorage.com",
+            "/weights/model.gguf",
+            "auto",
+            "20261223T120000Z",
+            900,
+            |_| None,
+        ),
+        Err(HubOpsError::MissingEnvVar { name }) if name == R2_ACCESS_KEY_ENV
+    ));
+    let url = presign_from_env(
+        "bucket.r2.cloudflarestorage.com",
+        "/weights/model.gguf",
+        "auto",
+        "20261223T120000Z",
+        900,
+        |k| match k {
+            R2_ACCESS_KEY_ENV => Some("AKIAEXAMPLE".to_owned()),
+            R2_SECRET_KEY_ENV => Some("SECRETEXAMPLE".to_owned()),
+            _ => None,
+        },
+    )
+    .unwrap_or_else(|e| panic!("presign env: {e}"));
+    assert!(url.contains("X-Amz-Signature="));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

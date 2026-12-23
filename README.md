@@ -22,6 +22,18 @@ Multi-gigabyte model weight blobs stay federated on external HTTPS mirrors (Clou
 
 ## Quick Start
 
+Publish a signed static `< 2 MiB` catalog (`root.json`, `snapshot.json`, `index.json`, `index.html`, `style.css`, and `_headers` with `0 B JS`):
+
+```text
+srx-hub publish --catalog ./catalog.json --keys-dir ./keys --out ./dist --now-utc 1800000000
+```
+
+Presign a read-only R2 `GET` URL using environment variables `SRX_HUB_R2_ACCESS_KEY_ID` and `SRX_HUB_R2_SECRET_ACCESS_KEY` (never pass secrets on the command line):
+
+```text
+srx-hub presign --host bucket.r2.cloudflarestorage.com --path /weights/model.gguf --region auto --amz-date 20261223T120000Z --expires 900
+```
+
 Verify a static signed snapshot offline:
 
 ```text
