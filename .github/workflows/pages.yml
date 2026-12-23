@@ -79,24 +79,48 @@ jobs:
         if: always()
         run: rm -rf "$RUNNER_TEMP/hub-keys"
 
-      - name: Verify snapshot signatures, size cap, and 0 B JS invariants
+      - name: Verify snapshot signatures, display shards, size caps, and 0 B JS invariants
         run: |
           set -eu
-          ./target/release/srx-hub verify --snapshot ./dist/snapshot.json --root ./dist/root.json --allow-wasi-plugins
+          ./target/release/srx-hub verify --snapshot ./dist/snapshot.json --root ./dist/root.json --shards-dir ./dist/shards --allow-wasi-plugins
           SIZE=$(wc -c < ./dist/snapshot.json)
           if [ "$SIZE" -gt 2097152 ]; then
             echo "snapshot.json exceeds 2 MiB ($SIZE bytes)" >&2
             exit 1
           fi
-          if grep -qi "<script" ./dist/index.html; then
-            echo "Forbidden <script tag detected in index.html" >&2
+          if [ -d ./dist/marketplace/all ]; then
+            echo "Forbidden /marketplace/all/ directory detected" >&2
             exit 1
           fi
-          if grep -qi "style=" ./dist/index.html; then
-            echo "Forbidden inline style= attribute detected in index.html" >&2
+          test -f ./dist/marketplace/index.html
+          ls ./dist/shards/*.json >/dev/null
+          if find ./dist -type f \( -name "*.js" -o -name "*.wasm" \) | grep -q .; then
+            echo "Forbidden .js or .wasm file detected in dist" >&2
             exit 1
           fi
+          for f in $(find ./dist -type f -name "*.html"); do
+            if grep -qi "<script" "$f"; then
+              echo "Forbidden <script tag detected in $f" >&2
+              exit 1
+            fi
+            if grep -qi "style=" "$f"; then
+              echo "Forbidden inline style= attribute detected in $f" >&2
+              exit 1
+            fi
+            if grep -qi 'type="search"' "$f"; then
+              echo "Forbidden <input type=\"search\"> detected in $f" >&2
+              exit 1
+            fi
+          done
+          for f in $(find ./dist/marketplace -type f -name "*.html"); do
+            GZ=$(gzip -c "$f" | wc -c)
+            if [ "$GZ" -gt 122880 ]; then
+              echo "Marketplace page $f exceeds 120 KiB gzip ($GZ bytes)" >&2
+              exit 1
+            fi
+          done
           grep -q "default-src 'none'" ./dist/_headers
+          grep -q "connect-src 'none'" ./dist/_headers
 
       - name: Upload verified static catalog artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

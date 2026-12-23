@@ -1,0 +1,535 @@
+//! Decoupled display shard and `0 B JS` `hub.sharbh.dev/marketplace/` HTML generator (`FF-173`).
+
+use crate::dsse::is_unsafe_text;
+use crate::tuf::{
+    HUB_DISPLAY_SHARD_SCHEMA_VERSION, HUB_MAX_DISPLAY_SHARD_GZIP_BYTES, HUB_MAX_DISPLAY_SHARD_ROWS,
+    HubArtifactClass, HubDisplayRow, HubDisplayShard, HubDisplayShardDigest, HubError,
+    HubListingStatus, HubManifest, HubTrustTier, is_invisible_format, is_valid_sha256_lower,
+    is_valid_tap_id, sha256_hex_lower, validate_display_shard,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_DISPLAY_SUMMARY_BYTES: usize = 512;
+
+const fn default_active_status() -> HubListingStatus {
+    HubListingStatus::Active
+}
+
+/// Optional display-only listing metadata decoupled from signed `TUF` manifest envelopes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogListingMeta {
+    pub id: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default = "default_active_status")]
+    pub status: HubListingStatus,
+    #[serde(default)]
+    pub facet: Option<String>,
+    #[serde(default)]
+    pub class: Option<HubArtifactClass>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub license_spdx: Option<String>,
+    #[serde(default)]
+    pub byte_size: Option<u64>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
+
+/// One generated paginated display shard with JSON payload, HTML page, and signed digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneratedDisplayShard {
+    pub shard: HubDisplayShard,
+    pub json_bytes: Vec<u8>,
+    pub html: String,
+    pub digest: HubDisplayShardDigest,
+}
+
+/// Complete static marketplace output emitted under `/shards/` and `/marketplace/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneratedMarketplace {
+    pub tap_id: String,
+    pub shards: Vec<GeneratedDisplayShard>,
+    pub index_html: String,
+}
+
+fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn sanitize_slug(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "listing".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn is_valid_facet(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && raw != "all"
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(*b, b'-' | b'_'))
+}
+
+fn validate_summary(raw: &str, id: &str) -> Result<(), HubError> {
+    if raw.len() > MAX_DISPLAY_SUMMARY_BYTES
+        || raw
+            .chars()
+            .any(|c| c == '\0' || c.is_control() || is_invisible_format(c))
+    {
+        return Err(HubError::InvalidMetadata {
+            detail: format!("invalid display summary for '{id}'"),
+        });
+    }
+    Ok(())
+}
+
+fn render_shard_html(
+    shard: &HubDisplayShard,
+    tap_id: &str,
+    root_version: u64,
+    snapshot_version: u64,
+    revocation_epoch: u64,
+) -> String {
+    let mut items = String::new();
+    let mut visible_count = 0usize;
+    let mut hidden_tombstones = 0usize;
+    let mut used_slugs = BTreeSet::new();
+
+    for row in &shard.rows {
+        if row.status == HubListingStatus::Tombstone {
+            hidden_tombstones += 1;
+            continue;
+        }
+        visible_count += 1;
+        let base_slug = sanitize_slug(&row.id);
+        let mut slug = base_slug.clone();
+        let mut suffix = 1u32;
+        while !used_slugs.insert(slug.clone()) {
+            slug = format!("{base_slug}-{suffix}");
+            suffix += 1;
+        }
+        let status_badge = match row.status {
+            HubListingStatus::Active => "<span class=\"badge badge-ok\">Active</span>",
+            HubListingStatus::Yanked => "<span class=\"badge badge-warn\">Yanked</span>",
+            HubListingStatus::Tombstone => "<span class=\"badge badge-bad\">Tombstone</span>",
+        };
+        let tier_badge = match row.trust_tier {
+            HubTrustTier::SignedManifest => "<span class=\"badge badge-ok\">SignedManifest</span>",
+            HubTrustTier::UserPinned => "<span class=\"badge badge-warn\">UserPinned</span>",
+            HubTrustTier::Blocked => "<span class=\"badge badge-bad\">Blocked</span>",
+        };
+        let summary_html = if row.summary.is_empty() {
+            String::new()
+        } else {
+            format!("<p>{}</p>", escape_html(&row.summary))
+        };
+        let install_html = match row.install_command() {
+            Some(cmd) => format!(
+                "<p>Install command:</p><pre><code>{}</code></pre>",
+                escape_html(&cmd)
+            ),
+            None => {
+                "<p class=\"badge badge-bad\">Install disabled for blocked or tombstoned entry.</p>"
+                    .to_owned()
+            }
+        };
+        items.push_str(&format!(
+            "<details class=\"listing\" id=\"{slug}\">\n\
+<summary><a class=\"anchor\" href=\"#{slug}\">#</a> <strong>{}</strong> {tier_badge} {status_badge} <span class=\"badge\">{}</span></summary>\n\
+{summary_html}\
+<dl class=\"meta-grid\">\
+<dt>Coordinate</dt><dd><code>{}</code></dd>\
+<dt>Class</dt><dd>{}</dd>\
+<dt>Version</dt><dd>{}</dd>\
+<dt>License</dt><dd>{}</dd>\
+<dt>Size</dt><dd>{} B</dd>\
+<dt>SHA-256</dt><dd><code>{}</code></dd>\
+<dt>Offline check</dt><dd>Verify crlState and DSSE root offline before approval.</dd>\
+</dl>\n\
+{install_html}\
+</details>\n",
+            escape_html(&row.id),
+            escape_html(&row.license_spdx),
+            escape_html(&row.coordinate),
+            escape_html(row.class.as_str()),
+            escape_html(&row.version),
+            escape_html(&row.license_spdx),
+            row.byte_size,
+            escape_html(&row.sha256),
+        ));
+    }
+
+    if visible_count == 0 {
+        items.push_str("<p class=\"meta\">No active listings on this page.</p>\n");
+    }
+
+    let mut pager = String::new();
+    if shard.total_pages > 1 {
+        pager.push_str("<nav class=\"pager\" aria-label=\"Pagination\">");
+        if shard.page > 0 {
+            pager.push_str(&format!(
+                "<a href=\"../{}-p{}/index.html\">Previous</a>",
+                escape_html(&shard.facet),
+                shard.page - 1
+            ));
+        }
+        pager.push_str(&format!(
+            "<span>Page {} of {}</span>",
+            shard.page + 1,
+            shard.total_pages
+        ));
+        if shard.page + 1 < shard.total_pages {
+            pager.push_str(&format!(
+                "<a href=\"../{}-p{}/index.html\">Next</a>",
+                escape_html(&shard.facet),
+                shard.page + 1
+            ));
+        }
+        pager.push_str("</nav>\n");
+    }
+
+    let tomb_note = if hidden_tombstones > 0 {
+        format!(" | Hidden tombstones: {hidden_tombstones}")
+    } else {
+        String::new()
+    };
+
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
+<title>Sharbh Marketplace - {}</title>\n\
+<link rel=\"stylesheet\" href=\"../../style.css\">\n</head>\n<body>\n\
+<nav class=\"nav\"><a href=\"../../index.html\">Sharbh Hub</a> / <a href=\"../index.html\">Marketplace</a> / <span>{}</span></nav>\n\
+<h1>{} <span class=\"badge\">page {}/{}</span></h1>\n\
+<p class=\"meta\">Tap: <code>{}</code> | Root v{root_version} | Snapshot v{snapshot_version} | CRL epoch {revocation_epoch} | Visible: {visible_count}{tomb_note} | 0 B JS</p>\n\
+<p>Search offline from the CLI:</p>\n\
+<pre><code>srx hub search --snapshot snapshot.json --root root.json --class {} --query term</code></pre>\n\
+{pager}{items}{pager}</body>\n</html>\n",
+        escape_html(&shard.shard_id),
+        escape_html(&shard.shard_id),
+        escape_html(&shard.facet),
+        shard.page + 1,
+        shard.total_pages,
+        escape_html(tap_id),
+        escape_html(&shard.facet),
+    )
+}
+
+fn render_marketplace_index_html(
+    tap_id: &str,
+    shards: &[GeneratedDisplayShard],
+    root_version: u64,
+    snapshot_version: u64,
+    revocation_epoch: u64,
+) -> String {
+    let mut facet_cards = String::new();
+    let mut by_facet: BTreeMap<&str, (usize, usize, usize, Option<&str>)> = BTreeMap::new();
+    for s in shards {
+        let visible = s
+            .shard
+            .rows
+            .iter()
+            .filter(|r| r.status != HubListingStatus::Tombstone)
+            .count();
+        let entry = by_facet
+            .entry(s.shard.facet.as_str())
+            .or_insert((0, 0, 0, None));
+        entry.0 += 1;
+        entry.1 += visible;
+        entry.2 += s.shard.rows.len();
+        if entry.3.is_none() {
+            entry.3 = Some(s.shard.shard_id.as_str());
+        }
+    }
+
+    for (facet, (pages, visible, total, first_id)) in by_facet {
+        let target = first_id.unwrap_or(facet);
+        facet_cards.push_str(&format!(
+            "<tr><td><a href=\"{}/index.html\"><strong>{}</strong></a></td><td>{pages}</td><td>{visible}</td><td>{total}</td><td><code>srx hub search --class {} --query term</code></td></tr>\n",
+            escape_html(target),
+            escape_html(facet),
+            escape_html(facet),
+        ));
+    }
+
+    if facet_cards.is_empty() {
+        facet_cards.push_str(
+            "<tr><td colspan=\"5\" class=\"meta\">No marketplace display shards published yet.</td></tr>\n",
+        );
+    }
+
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
+<title>Sharbh Marketplace</title>\n\
+<link rel=\"stylesheet\" href=\"../style.css\">\n</head>\n<body>\n\
+<nav class=\"nav\"><a href=\"../index.html\">Sharbh Hub</a> / <span>Marketplace</span></nav>\n\
+<h1>Sharbh Marketplace</h1>\n\
+<p class=\"meta\">Tap: <code>{}</code> | Root v{root_version} | Snapshot v{snapshot_version} | CRL epoch {revocation_epoch} | Shards: {} | 0 B JS</p>\n\
+<p>Verify shards offline against the signed snapshot:</p>\n\
+<pre><code>srx hub search --snapshot snapshot.json --root root.json --query term</code></pre>\n\
+<h2>Facets</h2>\n\
+<table>\n<thead><tr><th>Facet</th><th>Pages</th><th>Visible</th><th>Total</th><th>Offline Search</th></tr></thead>\n<tbody>\n{facet_cards}</tbody>\n</table>\n\
+</body>\n</html>\n",
+        escape_html(tap_id),
+        shards.len(),
+    )
+}
+
+/// Generates decoupled JSON display shards and `0 B JS` static HTML marketplace pages.
+pub fn build_marketplace_shards(
+    tap_id: &str,
+    manifests: &[HubManifest],
+    listings: &[CatalogListingMeta],
+    revoked_manifest_sha256s: &[String],
+    root_version: u64,
+    snapshot_version: u64,
+    revocation_epoch: u64,
+) -> Result<GeneratedMarketplace, HubError> {
+    if !is_valid_tap_id(tap_id) {
+        return Err(HubError::InvalidMetadata {
+            detail: format!("invalid marketplace tap_id '{tap_id}'"),
+        });
+    }
+
+    let revoked: BTreeSet<&str> = revoked_manifest_sha256s
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let mut meta_by_id: BTreeMap<&str, &CatalogListingMeta> = BTreeMap::new();
+    for meta in listings {
+        if is_unsafe_text(&meta.id) {
+            return Err(HubError::InvalidMetadata {
+                detail: "listing metadata id is empty or unsafe".to_owned(),
+            });
+        }
+        validate_summary(&meta.summary, &meta.id)?;
+        if let Some(facet) = meta.facet.as_deref()
+            && !is_valid_facet(facet)
+        {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("invalid facet '{facet}' for listing '{}'", meta.id),
+            });
+        }
+        if meta_by_id.insert(meta.id.as_str(), meta).is_some() {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("duplicate listing metadata for '{}'", meta.id),
+            });
+        }
+    }
+
+    let mut manifest_ids = BTreeSet::new();
+    let mut by_facet: BTreeMap<String, Vec<HubDisplayRow>> = BTreeMap::new();
+
+    for manifest in manifests {
+        if !manifest_ids.insert(manifest.id.as_str()) {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("duplicate manifest id '{}'", manifest.id),
+            });
+        }
+        let meta = meta_by_id.get(manifest.id.as_str()).copied();
+        let is_revoked = revoked.contains(manifest.sha256.as_str());
+        let status = if is_revoked {
+            HubListingStatus::Tombstone
+        } else {
+            meta.map(|m| m.status).unwrap_or(HubListingStatus::Active)
+        };
+        let trust_tier = if is_revoked || status == HubListingStatus::Tombstone {
+            HubTrustTier::Blocked
+        } else {
+            HubTrustTier::SignedManifest
+        };
+        let summary = meta.map(|m| m.summary.clone()).unwrap_or_default();
+        let facet = meta
+            .and_then(|m| m.facet.clone())
+            .unwrap_or_else(|| manifest.class.as_str().to_owned());
+        if !is_valid_facet(&facet) {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("invalid facet '{facet}' for manifest '{}'", manifest.id),
+            });
+        }
+        let coordinate = format!("{tap_id}/{}@{}", manifest.id, manifest.version);
+        by_facet.entry(facet).or_default().push(HubDisplayRow {
+            coordinate,
+            id: manifest.id.clone(),
+            class: manifest.class,
+            version: manifest.version.clone(),
+            summary,
+            license_spdx: manifest.license_spdx.clone(),
+            trust_tier,
+            status,
+            byte_size: manifest.byte_size,
+            sha256: manifest.sha256.clone(),
+        });
+    }
+
+    for meta in listings {
+        if manifest_ids.contains(meta.id.as_str()) {
+            continue;
+        }
+        if meta.status != HubListingStatus::Tombstone {
+            return Err(HubError::InvalidMetadata {
+                detail: format!(
+                    "listing '{}' has no manifest; only tombstone takedowns may omit a manifest",
+                    meta.id
+                ),
+            });
+        }
+        let (Some(class), Some(version), Some(license_spdx), Some(byte_size), Some(sha256)) = (
+            meta.class,
+            meta.version.as_deref(),
+            meta.license_spdx.as_deref(),
+            meta.byte_size,
+            meta.sha256.as_deref(),
+        ) else {
+            return Err(HubError::InvalidMetadata {
+                detail: format!(
+                    "tombstone listing '{}' requires class, version, license_spdx, byte_size, and sha256",
+                    meta.id
+                ),
+            });
+        };
+        if !is_valid_sha256_lower(sha256) {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("invalid sha256 for tombstone listing '{}'", meta.id),
+            });
+        }
+        let facet = meta
+            .facet
+            .clone()
+            .unwrap_or_else(|| class.as_str().to_owned());
+        let coordinate = format!("{tap_id}/{}@{version}", meta.id);
+        by_facet.entry(facet).or_default().push(HubDisplayRow {
+            coordinate,
+            id: meta.id.clone(),
+            class,
+            version: version.to_owned(),
+            summary: meta.summary.clone(),
+            license_spdx: license_spdx.to_owned(),
+            trust_tier: HubTrustTier::Blocked,
+            status: HubListingStatus::Tombstone,
+            byte_size,
+            sha256: sha256.to_owned(),
+        });
+    }
+
+    let mut shards = Vec::new();
+    for (facet, mut rows) in by_facet {
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        let total_pages =
+            u32::try_from(rows.len().div_ceil(HUB_MAX_DISPLAY_SHARD_ROWS)).map_err(|_| {
+                HubError::InvalidMetadata {
+                    detail: format!("too many pages for facet '{facet}'"),
+                }
+            })?;
+        for (idx, chunk) in rows.chunks(HUB_MAX_DISPLAY_SHARD_ROWS).enumerate() {
+            let page = u32::try_from(idx).map_err(|_| HubError::InvalidMetadata {
+                detail: format!("page overflow for facet '{facet}'"),
+            })?;
+            let shard_id = format!("{facet}-p{page}");
+            let shard = HubDisplayShard {
+                schema_version: HUB_DISPLAY_SHARD_SCHEMA_VERSION,
+                shard_id: shard_id.clone(),
+                facet: facet.clone(),
+                page,
+                total_pages,
+                rows: chunk.to_vec(),
+            };
+            let json_bytes = serde_json::to_vec(&shard).map_err(|e| HubError::InvalidMetadata {
+                detail: format!("serialize display shard '{shard_id}': {e}"),
+            })?;
+            if json_bytes.len() > HUB_MAX_DISPLAY_SHARD_GZIP_BYTES {
+                return Err(HubError::InvalidMetadata {
+                    detail: format!(
+                        "display shard '{shard_id}' JSON {} bytes exceeds {HUB_MAX_DISPLAY_SHARD_GZIP_BYTES}",
+                        json_bytes.len()
+                    ),
+                });
+            }
+            let html = render_shard_html(
+                &shard,
+                tap_id,
+                root_version,
+                snapshot_version,
+                revocation_epoch,
+            );
+            if html.len() > HUB_MAX_DISPLAY_SHARD_GZIP_BYTES {
+                return Err(HubError::InvalidMetadata {
+                    detail: format!(
+                        "display shard '{shard_id}' HTML {} bytes exceeds {HUB_MAX_DISPLAY_SHARD_GZIP_BYTES}",
+                        html.len()
+                    ),
+                });
+            }
+            let digest = HubDisplayShardDigest {
+                shard_id,
+                facet: facet.clone(),
+                page,
+                sha256: sha256_hex_lower(&json_bytes),
+                gzip_bytes: u32::try_from(html.len()).map_err(|_| HubError::InvalidMetadata {
+                    detail: "shard html length overflow".to_owned(),
+                })?,
+                row_count: u16::try_from(chunk.len()).map_err(|_| HubError::InvalidMetadata {
+                    detail: "shard row count overflow".to_owned(),
+                })?,
+            };
+            validate_display_shard(&shard, Some(&digest), Some(&json_bytes))?;
+            shards.push(GeneratedDisplayShard {
+                shard,
+                json_bytes,
+                html,
+                digest,
+            });
+        }
+    }
+
+    let index_html = render_marketplace_index_html(
+        tap_id,
+        &shards,
+        root_version,
+        snapshot_version,
+        revocation_epoch,
+    );
+    if index_html.len() > HUB_MAX_DISPLAY_SHARD_GZIP_BYTES {
+        return Err(HubError::InvalidMetadata {
+            detail: format!(
+                "marketplace index HTML {} bytes exceeds {HUB_MAX_DISPLAY_SHARD_GZIP_BYTES}",
+                index_html.len()
+            ),
+        });
+    }
+
+    Ok(GeneratedMarketplace {
+        tap_id: tap_id.to_owned(),
+        shards,
+        index_html,
+    })
+}

@@ -1,12 +1,14 @@
 //! File-based catalog publisher and env-only R2 SigV4 presigner for `srx-hub` operators.
 
 use crate::dsse::TufRoleDelegation;
-use crate::publish::emit_static_hub_dir;
+use crate::marketplace::{CatalogListingMeta, build_marketplace_shards};
+use crate::publish::emit_static_hub_dir_with_marketplace;
 use crate::sigv4::{SigV4Error, SigV4PresignRequest, presign_r2_get_url};
 use crate::tuf::{
-    HUB_SNAPSHOT_SCHEMA_VERSION, HubArtifactClass, HubError, HubManifest, HubSnapshotSigningKeys,
-    HubSnapshotVersions, HubVerifyOptions, TufClientState, TufRevocationMetadata, TufRootMetadata,
-    build_signed_hub_snapshot, verify_static_hub_snapshot,
+    HUB_DEFAULT_TAP_ID, HUB_SNAPSHOT_SCHEMA_VERSION, HubArtifactClass, HubDisplayShardDigest,
+    HubError, HubManifest, HubSnapshotSigningKeys, HubSnapshotVersions, HubVerifyOptions,
+    TufClientState, TufRevocationMetadata, TufRootMetadata, build_signed_hub_snapshot_with_shards,
+    validate_display_shard, verify_static_hub_snapshot,
 };
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
@@ -22,6 +24,10 @@ pub const R2_SECRET_KEY_ENV: &str = "SRX_HUB_R2_SECRET_ACCESS_KEY";
 
 const fn default_one() -> u8 {
     1
+}
+
+fn default_tap_id() -> String {
+    HUB_DEFAULT_TAP_ID.to_owned()
 }
 
 /// Errors emitted by `srx-hub` operator publish and presign commands.
@@ -71,6 +77,10 @@ pub struct CatalogPublishSpec {
     pub revoked_key_ids: Vec<String>,
     #[serde(default)]
     pub revoked_manifest_sha256s: Vec<String>,
+    #[serde(default = "default_tap_id")]
+    pub tap_id: String,
+    #[serde(default)]
+    pub listings: Vec<CatalogListingMeta>,
     pub manifests: Vec<HubManifest>,
 }
 
@@ -338,10 +348,26 @@ pub fn publish_catalog_from_files(
         targets_versions.insert(*class, spec.snapshot_version);
     }
 
-    let snap = build_signed_hub_snapshot(
+    let marketplace = build_marketplace_shards(
+        &spec.tap_id,
+        &spec.manifests,
+        &spec.listings,
+        &rev.revoked_manifest_sha256s,
+        spec.root_version,
+        spec.snapshot_version,
+        spec.revocation_epoch,
+    )?;
+    let shard_digests: Vec<HubDisplayShardDigest> = marketplace
+        .shards
+        .iter()
+        .map(|s| s.digest.clone())
+        .collect();
+
+    let snap = build_signed_hub_snapshot_with_shards(
         &root,
         &rev,
         &spec.manifests,
+        &shard_digests,
         &HubSnapshotVersions {
             generated_utc_secs: now_utc,
             expires_utc_secs: spec.expires_utc_secs,
@@ -367,15 +393,40 @@ pub fn publish_catalog_from_files(
         .manifests
         .iter()
         .any(|m| m.class == HubArtifactClass::WasiPlugin);
-    verify_static_hub_snapshot(
+    let verified = verify_static_hub_snapshot(
         &snap_bytes,
         &root,
         &TufClientState::default(),
         now_utc,
         HubVerifyOptions { allow_wasi_plugins },
     )?;
+    for gen_shard in &marketplace.shards {
+        let Some(expected) = verified
+            .snapshot
+            .display_shards
+            .iter()
+            .find(|d| d.shard_id == gen_shard.shard.shard_id)
+        else {
+            return Err(HubOpsError::Hub(HubError::InvalidMetadata {
+                detail: format!(
+                    "verified snapshot missing display shard '{}'",
+                    gen_shard.shard.shard_id
+                ),
+            }));
+        };
+        validate_display_shard(
+            &gen_shard.shard,
+            Some(expected),
+            Some(&gen_shard.json_bytes),
+        )?;
+    }
 
-    Ok(emit_static_hub_dir(out_dir, &root, &snap)?)
+    Ok(emit_static_hub_dir_with_marketplace(
+        out_dir,
+        &root,
+        &snap,
+        Some(&marketplace),
+    )?)
 }
 
 /// Generates a SigV4 presigned `GET` URL reading R2 credentials strictly from environment vars.

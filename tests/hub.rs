@@ -1,16 +1,19 @@
 use ed25519_dalek::SigningKey;
 use hub::dsse::{DsseError, TufRoleDelegation, sign_dsse_envelope};
+use hub::marketplace::{CatalogListingMeta, build_marketplace_shards};
 use hub::ops::{
     CatalogPublishSpec, HubOpsError, R2_ACCESS_KEY_ENV, R2_SECRET_KEY_ENV, presign_from_env,
     publish_catalog_from_files,
 };
-use hub::publish::{HUB_PAGES_HEADERS, emit_static_hub_dir};
+use hub::publish::{HUB_PAGES_HEADERS, HUB_STATIC_CSS, emit_static_hub_dir};
 use hub::sigv4::{SigV4Error, SigV4PresignRequest, presign_r2_get_url};
 use hub::tuf::{
-    HUB_DSSE_MANIFEST_PAYLOAD_TYPE, HUB_SNAPSHOT_SCHEMA_VERSION, HubArtifactClass, HubError,
-    HubManifest, HubSnapshotSigningKeys, HubSnapshotVersions, HubVerifyOptions, MirrorLocator,
-    TufClientState, TufRevocationMetadata, TufRootMetadata, WasiCapabilityProof,
-    build_signed_hub_snapshot, sha256_hex_lower, verify_static_hub_snapshot,
+    HUB_DEFAULT_TAP_ID, HUB_DSSE_MANIFEST_PAYLOAD_TYPE, HUB_MAX_DISPLAY_SHARD_GZIP_BYTES,
+    HUB_SNAPSHOT_SCHEMA_VERSION, HubArtifactClass, HubError, HubListingStatus, HubManifest,
+    HubSnapshotSigningKeys, HubSnapshotVersions, HubVerifyOptions, MirrorLocator, TufClientState,
+    TufRevocationMetadata, TufRootMetadata, WasiCapabilityProof, build_signed_hub_snapshot,
+    build_signed_hub_snapshot_with_shards, sha256_hex_lower, validate_display_shard,
+    verify_static_hub_snapshot,
 };
 use std::collections::BTreeMap;
 use zeroize::Zeroizing;
@@ -299,6 +302,8 @@ fn ops_publish_static_html_escaping_and_env_only_presign() {
         target_delegations,
         revoked_key_ids: vec![],
         revoked_manifest_sha256s: vec![],
+        tap_id: HUB_DEFAULT_TAP_ID.to_owned(),
+        listings: vec![],
         manifests: vec![HubManifest {
             schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
             id: "themes/dark<script>&test".to_owned(),
@@ -457,6 +462,8 @@ fn cli_publish_verify_and_presign_end_to_end() {
         target_delegations,
         revoked_key_ids: vec![],
         revoked_manifest_sha256s: vec![],
+        tap_id: HUB_DEFAULT_TAP_ID.to_owned(),
+        listings: vec![],
         manifests: vec![HubManifest {
             schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
             id: "themes/cli-demo".to_owned(),
@@ -622,6 +629,8 @@ fn cli_keygen_writes_0600_key_and_publishes_verifiable_catalog() {
         target_delegations,
         revoked_key_ids: vec![],
         revoked_manifest_sha256s: vec![],
+        tap_id: HUB_DEFAULT_TAP_ID.to_owned(),
+        listings: vec![],
         manifests: vec![HubManifest {
             schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
             id: "themes/keygen-demo".to_owned(),
@@ -679,6 +688,240 @@ fn cli_keygen_writes_0600_key_and_publishes_verifiable_catalog() {
         String::from_utf8_lossy(&ver_out.stderr)
     );
     assert!(String::from_utf8_lossy(&ver_out.stdout).contains("hub snapshot verified:"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn marketplace_paginates_105_rows_commits_digests_and_hides_tombstones() {
+    let (mut root, root_sk, _cedar_sk, _theme_sk, _wasi_sk) = fixture_root();
+    let skill_sk = SigningKey::from_bytes(&[9u8; 32]);
+    root.keys.insert("skill-1".to_owned(), key_hex(&skill_sk));
+    root.targets.insert(
+        HubArtifactClass::Skill,
+        TufRoleDelegation {
+            threshold: 1,
+            key_ids: vec!["skill-1".to_owned()],
+        },
+    );
+
+    let mut manifests = Vec::new();
+    let mut listings = Vec::new();
+    for i in 0..105u32 {
+        let id = format!("skills/pack-{i:03}");
+        let sha = sha256_hex_lower(id.as_bytes());
+        manifests.push(HubManifest {
+            schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
+            id: id.clone(),
+            class: HubArtifactClass::Skill,
+            version: "1.0.0".to_owned(),
+            license_spdx: "MIT".to_owned(),
+            sha256: sha,
+            byte_size: 1024,
+            chunk_size: 0,
+            chunk_sha256s: vec![],
+            mirrors: vec![MirrorLocator {
+                url: format!("https://hub.sharbh.dev/objects/{id}.tar"),
+                commit_oid: None,
+                provider: "r2".to_owned(),
+            }],
+            canonical_chat_template: None,
+            is_blind_holdout: false,
+            wasi_capability_proof: None,
+        });
+        if i == 0 {
+            listings.push(CatalogListingMeta {
+                id,
+                summary: "Escape <script>alert(1)</script> cleanly".to_owned(),
+                status: HubListingStatus::Active,
+                facet: None,
+                class: None,
+                version: None,
+                license_spdx: None,
+                byte_size: None,
+                sha256: None,
+            });
+        } else if i == 1 {
+            listings.push(CatalogListingMeta {
+                id,
+                summary: "Deprecated pack".to_owned(),
+                status: HubListingStatus::Yanked,
+                facet: None,
+                class: None,
+                version: None,
+                license_spdx: None,
+                byte_size: None,
+                sha256: None,
+            });
+        }
+    }
+    listings.push(CatalogListingMeta {
+        id: "skills/removed-pack".to_owned(),
+        summary: "Taken down".to_owned(),
+        status: HubListingStatus::Tombstone,
+        facet: None,
+        class: Some(HubArtifactClass::Skill),
+        version: Some("0.1.0".to_owned()),
+        license_spdx: Some("MIT".to_owned()),
+        byte_size: Some(64),
+        sha256: Some(sha256_hex_lower(b"removed")),
+    });
+
+    let mp = build_marketplace_shards(
+        HUB_DEFAULT_TAP_ID,
+        &manifests,
+        &listings,
+        &[],
+        root.version,
+        2,
+        4,
+    )
+    .unwrap_or_else(|e| panic!("build marketplace: {e}"));
+    assert_eq!(mp.shards.len(), 2);
+    assert_eq!(mp.shards[0].shard.shard_id, "skill-p0");
+    assert_eq!(mp.shards[0].shard.rows.len(), 100);
+    assert_eq!(mp.shards[1].shard.shard_id, "skill-p1");
+    assert_eq!(mp.shards[1].shard.rows.len(), 6);
+
+    let p0 = &mp.shards[0].html;
+    let p1 = &mp.shards[1].html;
+    assert!(p0.len() <= HUB_MAX_DISPLAY_SHARD_GZIP_BYTES);
+    assert!(p1.len() <= HUB_MAX_DISPLAY_SHARD_GZIP_BYTES);
+    assert!(mp.index_html.len() <= HUB_MAX_DISPLAY_SHARD_GZIP_BYTES);
+    assert!(p0.contains("../skill-p1/index.html"));
+    assert!(p1.contains("../skill-p0/index.html"));
+    assert!(p0.contains("<details class=\"listing\" id=\"skills-pack-000\">"));
+    assert!(p0.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(p0.contains("Yanked"));
+    assert!(p0.contains("srx plugin add hub/skills/pack-001@1.0.0"));
+    assert!(!p0.contains("removed-pack"));
+    assert!(!p1.contains("removed-pack"));
+    for html in [&mp.index_html, p0, p1] {
+        let lower = html.to_ascii_lowercase();
+        assert!(!lower.contains("<script"));
+        assert!(!lower.contains("style="));
+        assert!(!lower.contains("type=\"search\""));
+        assert!(!lower.contains("/marketplace/all/"));
+    }
+    let tomb = mp.shards[1]
+        .shard
+        .rows
+        .iter()
+        .find(|r| r.id == "skills/removed-pack")
+        .unwrap_or_else(|| panic!("missing tombstone in shard json"));
+    assert_eq!(tomb.install_command(), None);
+    assert!(HUB_STATIC_CSS.contains("details.listing:target"));
+    assert!(HUB_PAGES_HEADERS.contains("connect-src 'none'"));
+
+    let digests: Vec<_> = mp.shards.iter().map(|s| s.digest.clone()).collect();
+    let rev = TufRevocationMetadata {
+        epoch: 4,
+        expires_utc_secs: 2_000_000_000,
+        revoked_key_ids: vec![],
+        revoked_manifest_sha256s: vec![],
+    };
+    let mut tkeys = BTreeMap::new();
+    tkeys.insert(HubArtifactClass::Skill, vec![("skill-1", &skill_sk)]);
+    let mut tvers = BTreeMap::new();
+    tvers.insert(HubArtifactClass::Skill, 2);
+    let snap = build_signed_hub_snapshot_with_shards(
+        &root,
+        &rev,
+        &manifests,
+        &digests,
+        &HubSnapshotVersions {
+            generated_utc_secs: 1_800_000_000,
+            expires_utc_secs: 2_000_000_000,
+            timestamp_version: 2,
+            snapshot_version: 2,
+            targets_versions: tvers,
+        },
+        &HubSnapshotSigningKeys {
+            root: vec![("root-1", &root_sk)],
+            timestamp: vec![("root-1", &root_sk)],
+            snapshot: vec![("root-1", &root_sk)],
+            revocation: vec![("root-1", &root_sk)],
+            targets: tkeys,
+        },
+    )
+    .unwrap_or_else(|e| panic!("build snapshot with shards: {e}"));
+    let snap_bytes = serde_json::to_vec(&snap).unwrap_or_else(|e| panic!("json: {e}"));
+    let verified = verify_static_hub_snapshot(
+        &snap_bytes,
+        &root,
+        &TufClientState::default(),
+        1_800_000_001,
+        HubVerifyOptions::default(),
+    )
+    .unwrap_or_else(|e| panic!("verify snapshot: {e}"));
+    assert_eq!(verified.snapshot.display_shards.len(), 2);
+    for (gen_shard, expected) in mp
+        .shards
+        .iter()
+        .zip(verified.snapshot.display_shards.iter())
+    {
+        validate_display_shard(
+            &gen_shard.shard,
+            Some(expected),
+            Some(&gen_shard.json_bytes),
+        )
+        .unwrap_or_else(|e| panic!("validate shard: {e}"));
+    }
+}
+
+#[test]
+fn cli_verify_shards_dir_accepts_valid_and_rejects_tampered_shard() {
+    let dir = std::env::temp_dir().join(format!("srx_hub_shards_cli_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let bin = env!("CARGO_BIN_EXE_srx-hub");
+
+    let pub_out = std::process::Command::new(bin)
+        .args(["demo-publish", "--out"])
+        .arg(&dir)
+        .output()
+        .unwrap_or_else(|e| panic!("run demo-publish: {e}"));
+    assert!(
+        pub_out.status.success(),
+        "demo-publish failed: {}",
+        String::from_utf8_lossy(&pub_out.stderr)
+    );
+    assert!(dir.join("marketplace").join("index.html").is_file());
+    assert!(dir.join("shards").join("wasi_plugin-p0.json").is_file());
+    assert!(!dir.join("marketplace").join("all").exists());
+
+    let ver_ok = std::process::Command::new(bin)
+        .args(["verify", "--snapshot"])
+        .arg(dir.join("snapshot.json"))
+        .arg("--root")
+        .arg(dir.join("root.json"))
+        .arg("--shards-dir")
+        .arg(dir.join("shards"))
+        .arg("--allow-wasi-plugins")
+        .output()
+        .unwrap_or_else(|e| panic!("run verify ok: {e}"));
+    assert!(
+        ver_ok.status.success(),
+        "verify ok failed: {}",
+        String::from_utf8_lossy(&ver_ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ver_ok.stdout).contains("shards=1"));
+
+    let shard_path = dir.join("shards").join("wasi_plugin-p0.json");
+    let mut bytes = std::fs::read(&shard_path).unwrap_or_else(|e| panic!("read shard: {e}"));
+    bytes.push(b' ');
+    std::fs::write(&shard_path, bytes).unwrap_or_else(|e| panic!("write tampered shard: {e}"));
+
+    let ver_bad = std::process::Command::new(bin)
+        .args(["verify", "--snapshot"])
+        .arg(dir.join("snapshot.json"))
+        .arg("--root")
+        .arg(dir.join("root.json"))
+        .arg("--shards-dir")
+        .arg(dir.join("shards"))
+        .arg("--allow-wasi-plugins")
+        .output()
+        .unwrap_or_else(|e| panic!("run verify bad: {e}"));
+    assert!(!ver_bad.status.success());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

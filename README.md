@@ -22,7 +22,11 @@ Multi-gigabyte model weight blobs stay federated on external HTTPS mirrors (Clou
 
 ## Automated Static Build and Cloudflare Pages Deploy
 
-Workflow [.github/workflows/pages.yml](.github/workflows/pages.yml) builds `./dist`, verifies `TUF` + `DSSE` signatures, enforces `snapshot.json <= 2 MiB`, enforces zero `<script>` / inline `style=` tags, checks `default-src 'none'` in `_headers`, and deploys to Cloudflare Pages only on explicit `workflow_dispatch` with `publish_live=true` and `HUB_PAGES_ENABLED=true`. See [catalog/README.md](catalog/README.md) for required secrets.
+Workflow [.github/workflows/pages.yml](.github/workflows/pages.yml) builds `./dist`, verifies `TUF` + `DSSE` signatures and display shard digests, enforces `snapshot.json <= 2 MiB`, enforces `<= 120 KiB` gzip per marketplace HTML page, forbids `.js`, `.wasm`, `<script>`, inline `style=`, `<input type="search">`, and `/marketplace/all/`, checks `default-src 'none'` and `connect-src 'none'` in `_headers`, and deploys to Cloudflare Pages only on explicit `workflow_dispatch` with `publish_live=true` and `HUB_PAGES_ENABLED=true`. See [catalog/README.md](catalog/README.md) for required secrets.
+
+## Decoupled Marketplace Display Shards (`FF-173`)
+
+`srx-hub publish` and `srx-hub demo-publish` emit paginated display metadata under `shards/<shard_id>.json` (`<= 100` rows per shard) and static `0 B JS` HTML under `marketplace/<shard_id>/index.html` with inline `<details id="<slug>">` and CSS `:target`. Only shard digests enter `TufSnapshotMetadata.display_shards`, so catalog growth stays outside the `< 2 MiB` snapshot limit. `Yanked` listings show a warning badge; `Tombstone` takedowns stay hidden from HTML pages and disable `srx plugin add`.
 
 ## Quick Start
 
@@ -44,10 +48,10 @@ Presign a read-only R2 `GET` URL using environment variables `SRX_HUB_R2_ACCESS_
 srx-hub presign --host bucket.r2.cloudflarestorage.com --path /weights/model.gguf --region auto --amz-date 20261223T120000Z --expires 900
 ```
 
-Verify a static signed snapshot offline:
+Verify a static signed snapshot and its decoupled display shards offline:
 
 ```text
-srx-hub verify --snapshot ./dist/snapshot.json --root ./dist/root.json --allow-wasi-plugins
+srx-hub verify --snapshot ./dist/snapshot.json --root ./dist/root.json --shards-dir ./dist/shards --allow-wasi-plugins
 ```
 
 Emit a demo static catalog snapshot with Cloudflare Pages `_headers`:

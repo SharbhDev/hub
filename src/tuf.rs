@@ -20,6 +20,12 @@ pub const HUB_WASI_HARD_MAX_FUEL_BUDGET: u64 = 100_000_000;
 pub const HUB_WASI_HARD_MAX_LINEAR_MEMORY_BYTES: u64 = 256 * 1024 * 1024;
 pub const HUB_WASI_HARD_MAX_WALL_TIMEOUT_MS: u64 = 300_000;
 pub const HUB_WASI_HARD_MAX_TABLE_ELEMENTS: u32 = 65_536;
+pub const HUB_DISPLAY_SHARD_SCHEMA_VERSION: u32 = 1;
+pub const HUB_MAX_DISPLAY_SHARD_ROWS: usize = 100;
+pub const HUB_MAX_DISPLAY_SHARD_GZIP_BYTES: usize = 120 * 1024;
+pub const HUB_DEFAULT_TAP_ID: &str = "hub";
+
+const MAX_DISPLAY_SUMMARY_BYTES: usize = 512;
 
 pub const HUB_DSSE_ROOT_PAYLOAD_TYPE: &str = "application/vnd.sharbh.hub.tuf.root.v1+json";
 pub const HUB_DSSE_TARGETS_PAYLOAD_TYPE: &str = "application/vnd.sharbh.hub.tuf.targets.v1+json";
@@ -122,6 +128,94 @@ pub struct TufTargetFileMeta {
     pub bytes: u64,
 }
 
+/// Three-tier Hub artifact trust lattice shared with `srx-proto::hub`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubTrustTier {
+    Blocked,
+    UserPinned,
+    SignedManifest,
+}
+
+impl HubTrustTier {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Blocked => "blocked",
+            Self::UserPinned => "user_pinned",
+            Self::SignedManifest => "signed_manifest",
+        }
+    }
+}
+
+/// Catalog listing visibility state inside a decoupled [`HubDisplayShard`] (`FF-173`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubListingStatus {
+    Active,
+    Yanked,
+    Tombstone,
+}
+
+impl HubListingStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Yanked => "yanked",
+            Self::Tombstone => "tombstone",
+        }
+    }
+}
+
+/// Signed digest pointer binding a static [`HubDisplayShard`] outside the `2 MiB` snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HubDisplayShardDigest {
+    pub shard_id: String,
+    pub facet: String,
+    pub page: u32,
+    pub sha256: String,
+    pub gzip_bytes: u32,
+    pub row_count: u16,
+}
+
+/// Display-only catalog row inside a paginated [`HubDisplayShard`] (`FF-173`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HubDisplayRow {
+    pub coordinate: String,
+    pub id: String,
+    pub class: HubArtifactClass,
+    pub version: String,
+    pub summary: String,
+    pub license_spdx: String,
+    pub trust_tier: HubTrustTier,
+    pub status: HubListingStatus,
+    pub byte_size: u64,
+    pub sha256: String,
+}
+
+impl HubDisplayRow {
+    /// Returns a copyable `srx plugin add` command unless tombstoned or blocked.
+    pub fn install_command(&self) -> Option<String> {
+        if self.status == HubListingStatus::Tombstone || self.trust_tier == HubTrustTier::Blocked {
+            return None;
+        }
+        Some(format!("srx plugin add {}", self.coordinate))
+    }
+}
+
+/// Paginated static display shard (`<= 100` rows, `<= 120 KiB` gzip) decoupled from snapshots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HubDisplayShard {
+    pub schema_version: u32,
+    pub shard_id: String,
+    pub facet: String,
+    pub page: u32,
+    pub total_pages: u32,
+    pub rows: Vec<HubDisplayRow>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TufSnapshotMetadata {
@@ -130,6 +224,8 @@ pub struct TufSnapshotMetadata {
     pub targets_versions: BTreeMap<HubArtifactClass, TufTargetFileMeta>,
     pub revocation_epoch: u64,
     pub revocation_sha256: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub display_shards: Vec<HubDisplayShardDigest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -280,8 +376,188 @@ pub fn sha256_hex_lower(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn is_valid_sha256_lower(s: &str) -> bool {
+pub(crate) fn is_valid_sha256_lower(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub(crate) fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{2029}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+/// Validates an `ADR-0015` tap identifier (`1..=64` lowercase ASCII `[a-z0-9][a-z0-9_-]*`).
+pub fn is_valid_tap_id(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(*b, b'-' | b'_'))
+}
+
+/// Validates display shard digest commitments inside [`TufSnapshotMetadata`].
+pub fn validate_display_shard_digests(digests: &[HubDisplayShardDigest]) -> Result<(), HubError> {
+    let mut seen_ids = BTreeSet::new();
+    for shard in digests {
+        if is_unsafe_text(&shard.shard_id) || is_unsafe_text(&shard.facet) {
+            return Err(HubError::InvalidMetadata {
+                detail: "display shard id or facet is empty or unsafe".to_owned(),
+            });
+        }
+        if !seen_ids.insert(shard.shard_id.as_str()) {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("duplicate display shard_id '{}'", shard.shard_id),
+            });
+        }
+        if usize::from(shard.row_count) > HUB_MAX_DISPLAY_SHARD_ROWS {
+            return Err(HubError::InvalidMetadata {
+                detail: format!(
+                    "display shard '{}' row_count {} exceeds {HUB_MAX_DISPLAY_SHARD_ROWS}",
+                    shard.shard_id, shard.row_count
+                ),
+            });
+        }
+        if shard.gzip_bytes as usize > HUB_MAX_DISPLAY_SHARD_GZIP_BYTES {
+            return Err(HubError::InvalidMetadata {
+                detail: format!(
+                    "display shard '{}' gzip_bytes {} exceeds {HUB_MAX_DISPLAY_SHARD_GZIP_BYTES}",
+                    shard.shard_id, shard.gzip_bytes
+                ),
+            });
+        }
+        if !is_valid_sha256_lower(&shard.sha256) {
+            return Err(HubError::InvalidMetadata {
+                detail: format!(
+                    "invalid sha256 digest for display shard '{}'",
+                    shard.shard_id
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Validates a decoupled paginated [`HubDisplayShard`] against `FF-173` bounds and optional digest.
+pub fn validate_display_shard(
+    shard: &HubDisplayShard,
+    expected_digest: Option<&HubDisplayShardDigest>,
+    shard_bytes: Option<&[u8]>,
+) -> Result<(), HubError> {
+    if shard.schema_version != HUB_DISPLAY_SHARD_SCHEMA_VERSION {
+        return Err(HubError::InvalidMetadata {
+            detail: format!(
+                "unsupported display shard schema_version {}",
+                shard.schema_version
+            ),
+        });
+    }
+    if is_unsafe_text(&shard.shard_id) || is_unsafe_text(&shard.facet) {
+        return Err(HubError::InvalidMetadata {
+            detail: "display shard id or facet is empty or unsafe".to_owned(),
+        });
+    }
+    if shard.total_pages == 0 || shard.page >= shard.total_pages {
+        return Err(HubError::InvalidMetadata {
+            detail: format!(
+                "invalid display shard pagination page={} total_pages={}",
+                shard.page, shard.total_pages
+            ),
+        });
+    }
+    if shard.rows.len() > HUB_MAX_DISPLAY_SHARD_ROWS {
+        return Err(HubError::InvalidMetadata {
+            detail: format!(
+                "display shard '{}' rows {} exceeds {HUB_MAX_DISPLAY_SHARD_ROWS}",
+                shard.shard_id,
+                shard.rows.len()
+            ),
+        });
+    }
+    if let Some(digest) = expected_digest {
+        validate_display_shard_digests(std::slice::from_ref(digest))?;
+        if digest.shard_id != shard.shard_id
+            || digest.facet != shard.facet
+            || digest.page != shard.page
+            || usize::from(digest.row_count) != shard.rows.len()
+        {
+            return Err(HubError::DigestMismatch {
+                context: format!("display shard metadata for '{}'", shard.shard_id),
+            });
+        }
+        if let Some(raw) = shard_bytes {
+            ct_eq_sha256(raw, &digest.sha256, &shard.shard_id)?;
+        }
+    }
+    for row in &shard.rows {
+        if is_unsafe_text(&row.coordinate)
+            || is_unsafe_text(&row.id)
+            || is_unsafe_text(&row.version)
+            || row.summary.len() > MAX_DISPLAY_SUMMARY_BYTES
+            || row
+                .summary
+                .chars()
+                .any(|c| c == '\0' || c.is_control() || is_invisible_format(c))
+        {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("invalid display row text for '{}'", row.id),
+            });
+        }
+        if !is_valid_sha256_lower(&row.sha256) {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("invalid sha256 digest for display row '{}'", row.id),
+            });
+        }
+        let Some((lhs, ver)) = row.coordinate.split_once('@') else {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("coordinate '{}' missing '@version'", row.coordinate),
+            });
+        };
+        if ver != row.version || lhs.contains("..") || lhs.contains('\\') || lhs.contains(' ') {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("invalid coordinate '{}'", row.coordinate),
+            });
+        }
+        let Some(tap_prefix) = lhs.strip_suffix(&format!("/{}", row.id)) else {
+            return Err(HubError::InvalidMetadata {
+                detail: format!(
+                    "coordinate '{}' does not match id '{}'",
+                    row.coordinate, row.id
+                ),
+            });
+        };
+        if !is_valid_tap_id(tap_prefix) {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("invalid tap_id '{tap_prefix}' in coordinate"),
+            });
+        }
+        if !row.id.starts_with(row.class.delegation_prefix()) {
+            return Err(HubError::InvalidMetadata {
+                detail: format!(
+                    "id '{}' violates prefix {}",
+                    row.id,
+                    row.class.delegation_prefix()
+                ),
+            });
+        }
+        if row.status != HubListingStatus::Tombstone
+            && !is_allowed_hub_spdx(&row.license_spdx, row.class)
+        {
+            return Err(HubError::LicenseNotAllowed {
+                spdx: row.license_spdx.clone(),
+                class: row.class.as_str().to_owned(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn ct_eq_sha256(bytes: &[u8], expected_hex: &str, context: &str) -> Result<(), HubError> {
@@ -581,6 +857,7 @@ pub fn verify_static_hub_snapshot(
         });
     }
     ct_eq_sha256(&rev_bytes, &snapshot.revocation_sha256, "revocation")?;
+    validate_display_shard_digests(&snapshot.display_shards)?;
 
     let mut next_targets_versions = local_state.targets_versions.clone();
     let mut expected_manifests = BTreeMap::new();
@@ -699,7 +976,7 @@ pub fn verify_static_hub_snapshot(
     })
 }
 
-/// Builds a deterministic, signed [`StaticHubSnapshot`].
+/// Builds a deterministic, signed [`StaticHubSnapshot`] without display shard digests.
 pub fn build_signed_hub_snapshot(
     root: &TufRootMetadata,
     revocation: &TufRevocationMetadata,
@@ -707,6 +984,19 @@ pub fn build_signed_hub_snapshot(
     versions: &HubSnapshotVersions,
     keys: &HubSnapshotSigningKeys<'_>,
 ) -> Result<StaticHubSnapshot, HubError> {
+    build_signed_hub_snapshot_with_shards(root, revocation, manifests, &[], versions, keys)
+}
+
+/// Builds a deterministic, signed [`StaticHubSnapshot`] committing decoupled display shard digests.
+pub fn build_signed_hub_snapshot_with_shards(
+    root: &TufRootMetadata,
+    revocation: &TufRevocationMetadata,
+    manifests: &[HubManifest],
+    display_shards: &[HubDisplayShardDigest],
+    versions: &HubSnapshotVersions,
+    keys: &HubSnapshotSigningKeys<'_>,
+) -> Result<StaticHubSnapshot, HubError> {
+    validate_display_shard_digests(display_shards)?;
     let root_bytes = serde_json::to_vec(root).map_err(|e| HubError::InvalidMetadata {
         detail: e.to_string(),
     })?;
@@ -786,6 +1076,7 @@ pub fn build_signed_hub_snapshot(
         targets_versions,
         revocation_epoch: revocation.epoch,
         revocation_sha256: rev_sha,
+        display_shards: display_shards.to_vec(),
     };
     let snap_bytes = serde_json::to_vec(&snapshot).map_err(|e| HubError::InvalidMetadata {
         detail: e.to_string(),

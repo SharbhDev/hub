@@ -5,13 +5,16 @@
 
 use ed25519_dalek::SigningKey;
 use hub::dsse::TufRoleDelegation;
+use hub::marketplace::{CatalogListingMeta, build_marketplace_shards};
 use hub::ops::{generate_signing_key_file, presign_from_env, publish_catalog_from_files};
-use hub::publish::emit_static_hub_dir;
+use hub::publish::emit_static_hub_dir_with_marketplace;
 use hub::tuf::{
-    HUB_MAX_SNAPSHOT_BYTES, HUB_SNAPSHOT_SCHEMA_VERSION, HubArtifactClass, HubManifest,
-    HubSnapshotSigningKeys, HubSnapshotVersions, HubVerifyOptions, MirrorLocator, TufClientState,
-    TufRevocationMetadata, TufRootMetadata, WasiCapabilityProof, build_signed_hub_snapshot,
-    sha256_hex_lower, verify_static_hub_snapshot,
+    HUB_DEFAULT_TAP_ID, HUB_MAX_DISPLAY_SHARD_GZIP_BYTES, HUB_MAX_SNAPSHOT_BYTES,
+    HUB_SNAPSHOT_SCHEMA_VERSION, HubArtifactClass, HubDisplayShard, HubDisplayShardDigest,
+    HubListingStatus, HubManifest, HubSnapshotSigningKeys, HubSnapshotVersions, HubVerifyOptions,
+    MirrorLocator, TufClientState, TufRevocationMetadata, TufRootMetadata, WasiCapabilityProof,
+    build_signed_hub_snapshot_with_shards, sha256_hex_lower, validate_display_shard,
+    verify_static_hub_snapshot,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -30,7 +33,7 @@ fn print_help() {
     println!("srx-hub {}", env!("CARGO_PKG_VERSION"));
     println!("Usage:");
     println!(
-        "  srx-hub verify --snapshot <path> --root <path> [--allow-wasi-plugins] [--now-utc <secs>]"
+        "  srx-hub verify --snapshot <path> --root <path> [--shards-dir <dir>] [--allow-wasi-plugins] [--now-utc <secs>]"
     );
     println!("  srx-hub publish --catalog <path> --keys-dir <dir> --out <dir> [--now-utc <secs>]");
     println!(
@@ -54,12 +57,14 @@ fn main() -> ExitCode {
         "verify" => {
             let mut snapshot: Option<PathBuf> = None;
             let mut root: Option<PathBuf> = None;
+            let mut shards_dir: Option<PathBuf> = None;
             let mut allow_wasi_plugins = false;
             let mut now_utc: i64 = 1_800_000_000;
             while let Some(arg) = args.next() {
                 match arg.as_str() {
                     "--snapshot" => snapshot = args.next().map(PathBuf::from),
                     "--root" => root = args.next().map(PathBuf::from),
+                    "--shards-dir" => shards_dir = args.next().map(PathBuf::from),
                     "--allow-wasi-plugins" => allow_wasi_plugins = true,
                     "--now-utc" => {
                         if let Some(raw) = args.next()
@@ -111,8 +116,75 @@ fn main() -> ExitCode {
                 HubVerifyOptions { allow_wasi_plugins },
             ) {
                 Ok(v) => {
+                    let mut verified_shards = 0usize;
+                    if let Some(dir) = shards_dir.as_deref() {
+                        match fs::symlink_metadata(dir) {
+                            Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {}
+                            Ok(_) => {
+                                eprintln!("error: --shards-dir must be a real directory");
+                                return ExitCode::FAILURE;
+                            }
+                            Err(e) => {
+                                eprintln!("error: stat shards dir: {e}");
+                                return ExitCode::FAILURE;
+                            }
+                        }
+                        for digest in &v.snapshot.display_shards {
+                            if digest.shard_id.is_empty()
+                                || digest.shard_id.starts_with('.')
+                                || digest.shard_id.contains("..")
+                                || digest.shard_id.contains(['/', '\\', '\0'])
+                            {
+                                eprintln!("error: unsafe shard_id '{}'", digest.shard_id);
+                                return ExitCode::FAILURE;
+                            }
+                            let shard_path = dir.join(format!("{}.json", digest.shard_id));
+                            let meta = match fs::symlink_metadata(&shard_path) {
+                                Ok(m) => m,
+                                Err(e) => {
+                                    eprintln!("error: stat shard {}: {e}", shard_path.display());
+                                    return ExitCode::FAILURE;
+                                }
+                            };
+                            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                                eprintln!(
+                                    "error: shard {} must be a regular non-symlink file",
+                                    shard_path.display()
+                                );
+                                return ExitCode::FAILURE;
+                            }
+                            if meta.len() > HUB_MAX_DISPLAY_SHARD_GZIP_BYTES as u64 {
+                                eprintln!(
+                                    "error: shard {} exceeds {HUB_MAX_DISPLAY_SHARD_GZIP_BYTES} bytes",
+                                    shard_path.display()
+                                );
+                                return ExitCode::FAILURE;
+                            }
+                            let bytes = match fs::read(&shard_path) {
+                                Ok(b) => b,
+                                Err(e) => {
+                                    eprintln!("error: read shard {}: {e}", shard_path.display());
+                                    return ExitCode::FAILURE;
+                                }
+                            };
+                            let shard: HubDisplayShard = match serde_json::from_slice(&bytes) {
+                                Ok(s) => s,
+                                Err(e) => {
+                                    eprintln!("error: parse shard {}: {e}", shard_path.display());
+                                    return ExitCode::FAILURE;
+                                }
+                            };
+                            if let Err(e) =
+                                validate_display_shard(&shard, Some(digest), Some(&bytes))
+                            {
+                                eprintln!("error: verify shard '{}': {e}", digest.shard_id);
+                                return ExitCode::FAILURE;
+                            }
+                            verified_shards += 1;
+                        }
+                    }
                     println!(
-                        "hub snapshot verified: root=v{} snapshot=v{} manifests={}",
+                        "hub snapshot verified: root=v{} snapshot=v{} manifests={} shards={verified_shards}",
                         v.root.version,
                         v.snapshot.version,
                         v.manifests.len()
@@ -312,10 +384,43 @@ fn main() -> ExitCode {
             tv.insert(HubArtifactClass::WasiPlugin, 1);
             let mut tkeys = BTreeMap::new();
             tkeys.insert(HubArtifactClass::WasiPlugin, vec![("demo-1", &sk)]);
-            let snap = match build_signed_hub_snapshot(
+            let listings = vec![CatalogListingMeta {
+                id: manifest.id.clone(),
+                summary: "Demo WASI 0.3 echo plugin with bounded capabilities.".to_owned(),
+                status: HubListingStatus::Active,
+                facet: None,
+                class: None,
+                version: None,
+                license_spdx: None,
+                byte_size: None,
+                sha256: None,
+            }];
+            let manifests = [manifest];
+            let marketplace = match build_marketplace_shards(
+                HUB_DEFAULT_TAP_ID,
+                &manifests,
+                &listings,
+                &rev.revoked_manifest_sha256s,
+                root.version,
+                1,
+                rev.epoch,
+            ) {
+                Ok(mp) => mp,
+                Err(e) => {
+                    eprintln!("error: build marketplace shards: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let shard_digests: Vec<HubDisplayShardDigest> = marketplace
+                .shards
+                .iter()
+                .map(|s| s.digest.clone())
+                .collect();
+            let snap = match build_signed_hub_snapshot_with_shards(
                 &root,
                 &rev,
-                &[manifest],
+                &manifests,
+                &shard_digests,
                 &HubSnapshotVersions {
                     generated_utc_secs: 1_800_000_000,
                     expires_utc_secs: 2_000_000_000,
@@ -337,9 +442,13 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            match emit_static_hub_dir(&out, &root, &snap) {
+            match emit_static_hub_dir_with_marketplace(&out, &root, &snap, Some(&marketplace)) {
                 Ok(bytes) => {
-                    println!("published demo hub to {} ({bytes} bytes)", out.display());
+                    println!(
+                        "published demo hub to {} ({bytes} bytes, {} shard(s))",
+                        out.display(),
+                        marketplace.shards.len()
+                    );
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
