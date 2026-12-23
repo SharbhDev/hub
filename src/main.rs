@@ -7,7 +7,8 @@ use ed25519_dalek::SigningKey;
 use hub::dsse::TufRoleDelegation;
 use hub::marketplace::{CatalogListingMeta, HubBrand, SiteMode, build_marketplace_shards_for_site};
 use hub::ops::{
-    generate_signing_key_file, presign_from_env, publish_catalog_from_files_with_options,
+    generate_signing_key_file, pack_signing_keys_json, presign_from_env,
+    publish_catalog_from_files_with_options,
 };
 use hub::publish::emit_static_site_dir;
 use hub::tuf::{
@@ -45,6 +46,7 @@ fn print_help() {
         "  srx-hub presign --host <host> --path </bucket/key> [--region auto] --amz-date <YYYYMMDDTHHMMSSZ> [--expires <secs>]"
     );
     println!("  srx-hub keygen --keys-dir <dir> --key-id <id> [--force]");
+    println!("  srx-hub pack-keys --keys-dir <dir> --out <path> [--key-id <id>...] [--force]");
     println!("  srx-hub webseed-hash --file <path> [--piece-length <bytes>] [--url <https-url>]");
     println!(
         "  srx-hub demo-publish --out <dir> [--brand <sharbh|shulni|prangri>] [--mode <hub|market>]"
@@ -352,6 +354,65 @@ fn main() -> ExitCode {
                     println!(
                         "generated hub signing key {kid} at {} pubkey={pubkey}",
                         path.display()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "pack-keys" => {
+            let mut keys_dir: Option<PathBuf> = None;
+            let mut out_path: Option<PathBuf> = None;
+            let mut key_ids: Vec<String> = Vec::new();
+            let mut force = false;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--keys-dir" => {
+                        let Some(raw) = args.next() else {
+                            eprintln!("error: --keys-dir requires a directory");
+                            return ExitCode::FAILURE;
+                        };
+                        keys_dir = Some(PathBuf::from(raw));
+                    }
+                    "--out" => {
+                        let Some(raw) = args.next() else {
+                            eprintln!("error: --out requires a file path");
+                            return ExitCode::FAILURE;
+                        };
+                        out_path = Some(PathBuf::from(raw));
+                    }
+                    "--key-id" => {
+                        let Some(raw) = args.next() else {
+                            eprintln!("error: --key-id requires a value");
+                            return ExitCode::FAILURE;
+                        };
+                        key_ids.push(raw);
+                    }
+                    "--force" => force = true,
+                    other => {
+                        eprintln!("error: unknown flag '{other}'");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            let (Some(kdir), Some(out)) = (keys_dir, out_path) else {
+                eprintln!("error: --keys-dir and --out are required");
+                return ExitCode::FAILURE;
+            };
+            match pack_signing_keys_json(&kdir, &key_ids, &out, force) {
+                Ok(pubkeys) => {
+                    let summary = pubkeys
+                        .iter()
+                        .map(|(k, pk)| format!("{k}={pk}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    println!(
+                        "packed {} signing key(s) into {} (0600): {summary}",
+                        pubkeys.len(),
+                        out.display()
                     );
                     ExitCode::SUCCESS
                 }

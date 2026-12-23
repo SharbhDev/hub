@@ -23,7 +23,9 @@ Multi-gigabyte model weight blobs stay federated on external HTTPS mirrors (Clou
 
 ## Automated Static Build and Cloudflare Pages Deploy
 
-Workflow [.github/workflows/pages.yml](.github/workflows/pages.yml) builds `./dist`, verifies `TUF` + `DSSE` signatures and display shard digests, enforces `snapshot.json <= 2 MiB`, enforces `<= 120 KiB` gzip per marketplace HTML page, forbids `.js`, `.wasm`, `<script>`, inline `style=`, `<input type="search">`, and `/marketplace/all/`, checks `default-src 'none'` and `connect-src 'none'` in `_headers`, and deploys to Cloudflare Pages only on explicit `workflow_dispatch` with `publish_live=true` and `HUB_PAGES_ENABLED=true`. See [catalog/README.md](catalog/README.md) for required secrets.
+Workflow [.github/workflows/pages.yml](.github/workflows/pages.yml) checks out [SharbhDev/catalog](https://github.com/SharbhDev/catalog), builds all six Trinity origins (`sharbh`, `shulni`, `prangri` × `hub`, `market`), verifies `TUF` + `DSSE` signatures and display shard digests, enforces `snapshot.json <= 2 MiB`, enforces `<= 120 KiB` gzip per HTML page, forbids `.js`, `.wasm`, `<script>`, inline `style=`, `<input type="search">`, and `/all/`, checks `default-src 'none'` and `connect-src 'none'` in `_headers`, and runs an ephemeral-key dry-run publish across all six origins on every run.
+It deploys live to Cloudflare Pages when `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set (on push to `main` or explicit `workflow_dispatch` with `publish_live=true`).
+See [catalog/README.md](catalog/README.md) and [deploy/README.md](deploy/README.md) for secret names and bootstrap steps.
 
 ## Decoupled Marketplace Display Shards (`FF-173`)
 
@@ -35,6 +37,12 @@ Generate a `0600` CSPRNG Ed25519 signing seed inside `./keys` without printing t
 
 ```text
 srx-hub keygen --keys-dir ./keys --key-id root-1
+```
+
+Pack the four Trinity catalog seeds (`root-1`, `themes-1`, `skills-1`, `policies-1`) into one `0600` `SRX_HUB_KEYS_JSON` file without printing secrets:
+
+```text
+srx-hub pack-keys --keys-dir ./keys --out ./srx-hub-keys.json
 ```
 
 Publish a signed static `< 2 MiB` catalog (`root.json`, `snapshot.json`, `index.json`, `index.html`, `style.css`, and `_headers` with `0 B JS`):

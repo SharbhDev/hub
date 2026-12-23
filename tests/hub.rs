@@ -1170,3 +1170,129 @@ fn cli_trinity_brands_and_market_root_layout_enforce_zero_js_invariants() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn cli_pack_keys_writes_0600_json_hides_secrets_and_enforces_guards() {
+    let base = std::env::temp_dir().join(format!("srx-hub-pack-keys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let keys_dir = base.join("keys");
+    let packed_path = base.join("out").join("srx-hub-keys.json");
+    let bin = env!("CARGO_BIN_EXE_srx-hub");
+
+    let key_ids = ["root-1", "themes-1", "skills-1", "policies-1"];
+    let mut pubkeys = std::collections::BTreeMap::new();
+    let mut seeds = std::collections::BTreeMap::new();
+    for key_id in key_ids {
+        let out = std::process::Command::new(bin)
+            .args(["keygen", "--keys-dir"])
+            .arg(&keys_dir)
+            .args(["--key-id", key_id])
+            .output()
+            .unwrap_or_else(|e| panic!("keygen {key_id}: {e}"));
+        assert!(
+            out.status.success(),
+            "keygen {key_id} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let pk = stdout
+            .split("pubkey=")
+            .nth(1)
+            .unwrap_or_else(|| panic!("missing pubkey in {stdout}"))
+            .trim()
+            .to_owned();
+        let seed = std::fs::read_to_string(keys_dir.join(format!("{key_id}.key")))
+            .unwrap_or_else(|e| panic!("read key {key_id}: {e}"))
+            .trim()
+            .to_owned();
+        pubkeys.insert(key_id.to_owned(), pk);
+        seeds.insert(key_id.to_owned(), seed);
+    }
+
+    let pack_out = std::process::Command::new(bin)
+        .args(["pack-keys", "--keys-dir"])
+        .arg(&keys_dir)
+        .args(["--out"])
+        .arg(&packed_path)
+        .output()
+        .unwrap_or_else(|e| panic!("pack-keys: {e}"));
+    assert!(
+        pack_out.status.success(),
+        "pack-keys failed: {}",
+        String::from_utf8_lossy(&pack_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&pack_out.stdout);
+    let stderr = String::from_utf8_lossy(&pack_out.stderr);
+    assert!(stdout.contains("packed 4 signing key(s)"));
+    for (key_id, pk) in &pubkeys {
+        assert!(stdout.contains(&format!("{key_id}={pk}")));
+    }
+    for seed in seeds.values() {
+        assert!(!stdout.contains(seed), "private seed leaked to stdout");
+        assert!(!stderr.contains(seed), "private seed leaked to stderr");
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&packed_path)
+            .unwrap_or_else(|e| panic!("stat packed: {e}"))
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    let packed_raw =
+        std::fs::read_to_string(&packed_path).unwrap_or_else(|e| panic!("read packed: {e}"));
+    let parsed: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&packed_raw).unwrap_or_else(|e| panic!("parse packed JSON: {e}"));
+    assert_eq!(parsed.len(), 4);
+    for (key_id, seed) in &seeds {
+        assert_eq!(
+            parsed.get(key_id).and_then(|v| v.as_str()),
+            Some(seed.as_str())
+        );
+    }
+
+    // Without --force, existing output fails.
+    let no_force = std::process::Command::new(bin)
+        .args(["pack-keys", "--keys-dir"])
+        .arg(&keys_dir)
+        .args(["--out"])
+        .arg(&packed_path)
+        .output()
+        .unwrap_or_else(|e| panic!("pack-keys no-force: {e}"));
+    assert!(!no_force.status.success());
+
+    // With --force, overwrite succeeds and keeps 0600 mode.
+    let with_force = std::process::Command::new(bin)
+        .args(["pack-keys", "--keys-dir"])
+        .arg(&keys_dir)
+        .args(["--out"])
+        .arg(&packed_path)
+        .arg("--force")
+        .output()
+        .unwrap_or_else(|e| panic!("pack-keys force: {e}"));
+    assert!(with_force.status.success());
+
+    // Unsafe 0644 key file is rejected on Unix.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let root_key = keys_dir.join("root-1.key");
+        std::fs::set_permissions(&root_key, std::fs::Permissions::from_mode(0o644))
+            .unwrap_or_else(|e| panic!("chmod 0644: {e}"));
+        let bad_mode = std::process::Command::new(bin)
+            .args(["pack-keys", "--keys-dir"])
+            .arg(&keys_dir)
+            .args(["--out"])
+            .arg(&packed_path)
+            .arg("--force")
+            .output()
+            .unwrap_or_else(|e| panic!("pack-keys bad-mode: {e}"));
+        assert!(!bad_mode.status.success());
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}

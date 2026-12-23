@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 
 pub const R2_ACCESS_KEY_ENV: &str = "SRX_HUB_R2_ACCESS_KEY_ID";
 pub const R2_SECRET_KEY_ENV: &str = "SRX_HUB_R2_SECRET_ACCESS_KEY";
+pub const DEFAULT_CATALOG_KEY_IDS: [&str; 4] = ["policies-1", "root-1", "skills-1", "themes-1"];
 
 const fn default_one() -> u8 {
     1
@@ -496,4 +497,145 @@ where
         expires_secs,
     })?;
     Ok(url)
+}
+
+/// Packs restricted (`0600`) Ed25519 signing seed files into a `0600` `SRX_HUB_KEYS_JSON` file.
+/// Returns only non-secret `(key_id -> pubkey_hex)` pairs.
+pub fn pack_signing_keys_json(
+    keys_dir: &Path,
+    key_ids: &[String],
+    out_path: &Path,
+    force: bool,
+) -> Result<BTreeMap<String, String>, HubOpsError> {
+    let dir_meta = check_no_symlink(keys_dir)?;
+    if !dir_meta.file_type().is_dir() {
+        return Err(HubOpsError::Io {
+            path: keys_dir.display().to_string(),
+            detail: "keys_dir must be a real directory".to_owned(),
+        });
+    }
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        if let Ok(pm) = fs::symlink_metadata(parent) {
+            if pm.file_type().is_symlink() {
+                return Err(HubOpsError::SymlinkRejected {
+                    path: parent.display().to_string(),
+                });
+            }
+            if !pm.file_type().is_dir() {
+                return Err(HubOpsError::Io {
+                    path: parent.display().to_string(),
+                    detail: "output parent must be a real directory".to_owned(),
+                });
+            }
+        } else {
+            fs::create_dir_all(parent).map_err(|e| HubOpsError::Io {
+                path: parent.display().to_string(),
+                detail: e.to_string(),
+            })?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).map_err(|e| {
+                    HubOpsError::Io {
+                        path: parent.display().to_string(),
+                        detail: e.to_string(),
+                    }
+                })?;
+            }
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(out_path) {
+        if meta.file_type().is_symlink() {
+            return Err(HubOpsError::SymlinkRejected {
+                path: out_path.display().to_string(),
+            });
+        }
+        if !force {
+            return Err(HubOpsError::KeyFileExists {
+                path: out_path.display().to_string(),
+            });
+        }
+    }
+
+    let mut selected = BTreeSet::new();
+    if key_ids.is_empty() {
+        for id in DEFAULT_CATALOG_KEY_IDS {
+            selected.insert(id.to_owned());
+        }
+    } else {
+        for id in key_ids {
+            validate_key_id(id)?;
+            selected.insert(id.clone());
+        }
+    }
+
+    let mut pubkeys = BTreeMap::new();
+    let mut json_buf = Zeroizing::new(String::from("{\n"));
+    let total = selected.len();
+    for (idx, key_id) in selected.into_iter().enumerate() {
+        let key_path = keys_dir.join(format!("{key_id}.key"));
+        let sk = load_signing_key_file(&key_path)?;
+        let seed_bytes = Zeroizing::new(sk.to_bytes());
+        let seed_hex = Zeroizing::new(encode_hex_lower(&*seed_bytes));
+        let key_json = serde_json::to_string(&key_id).map_err(|e| HubOpsError::Parse {
+            detail: format!("encode key_id JSON: {e}"),
+        })?;
+        json_buf.push_str("  ");
+        json_buf.push_str(&key_json);
+        json_buf.push_str(": \"");
+        json_buf.push_str(&seed_hex);
+        json_buf.push('"');
+        if idx + 1 < total {
+            json_buf.push(',');
+        }
+        json_buf.push('\n');
+        pubkeys.insert(key_id, key_hex(&sk));
+    }
+    json_buf.push_str("}\n");
+
+    let mut opts = OpenOptions::new();
+    opts.write(true);
+    if force {
+        opts.create(true).truncate(true);
+    } else {
+        opts.create_new(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(out_path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            HubOpsError::KeyFileExists {
+                path: out_path.display().to_string(),
+            }
+        } else {
+            HubOpsError::Io {
+                path: out_path.display().to_string(),
+                detail: e.to_string(),
+            }
+        }
+    })?;
+    #[cfg(unix)]
+    if force {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|e| HubOpsError::Io {
+                path: out_path.display().to_string(),
+                detail: e.to_string(),
+            })?;
+    }
+    file.write_all(json_buf.as_bytes())
+        .map_err(|e| HubOpsError::Io {
+            path: out_path.display().to_string(),
+            detail: e.to_string(),
+        })?;
+    file.sync_all().map_err(|e| HubOpsError::Io {
+        path: out_path.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    Ok(pubkeys)
 }
