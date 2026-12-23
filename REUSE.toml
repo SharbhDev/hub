@@ -7,7 +7,7 @@ SPDX-PackageDownloadLocation = "https://github.com/SharbhDev/hub"
 [[annotations]]
 path = [
   "Cargo.toml", "Cargo.lock", "VERSION", "deny.toml", ".gitignore",
-  "src/**", "tests/**",
+  "src/**", "tests/**", "catalog/**",
   "README.md", "SECURITY.md", "NOTICE", "DCO", "TRADEMARKS.md", "LICENSE",
   ".github/**", ".srx/**"
 ]
