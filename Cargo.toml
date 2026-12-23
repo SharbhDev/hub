@@ -6,7 +6,7 @@ rust-version = "1.92.0"
 license = "Apache-2.0"
 repository = "https://github.com/SharbhDev/hub"
 authors = ["Sarvex ☠ Jatasra <sarvex.jatasra@gmail.com>"]
-description = "Pure-Rust MIT static TUF + DSSE signed catalog, SigV4 R2 presigner, and WASI 0.3 manifest tool for Sharbh Hub."
+description = "Pure-Rust Apache-2.0 static TUF + DSSE signed catalog, SigV4 R2 presigner, WASI 0.3 manifest, and FF-173 0 B JS marketplace tool for Sharbh Hub."
 
 [[bin]]
 name = "srx-hub"
