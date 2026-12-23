@@ -12,6 +12,146 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_DISPLAY_SUMMARY_BYTES: usize = 512;
 
+/// Trinity brand identity emitted for dedicated static Hub and Marketplace origins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HubBrand {
+    Sharbh,
+    Shulni,
+    Prangri,
+}
+
+impl HubBrand {
+    pub const ALL: [Self; 3] = [Self::Sharbh, Self::Shulni, Self::Prangri];
+
+    pub fn from_str_opt(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "sharbh" => Some(Self::Sharbh),
+            "shulni" => Some(Self::Shulni),
+            "prangri" => Some(Self::Prangri),
+            _ => None,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Sharbh => "sharbh",
+            Self::Shulni => "shulni",
+            Self::Prangri => "prangri",
+        }
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Sharbh => "Sharbh",
+            Self::Shulni => "Shulni",
+            Self::Prangri => "Prangri",
+        }
+    }
+
+    pub const fn default_tap_id(self) -> &'static str {
+        match self {
+            Self::Sharbh => "hub",
+            Self::Shulni => "shulni",
+            Self::Prangri => "prangri",
+        }
+    }
+
+    pub const fn website_url(self) -> &'static str {
+        match self {
+            Self::Sharbh => "https://sharbh.dev/",
+            Self::Shulni => "https://shulni.dev/",
+            Self::Prangri => "https://prangri.dev/",
+        }
+    }
+
+    pub const fn hub_url(self) -> &'static str {
+        match self {
+            Self::Sharbh => "https://hub.sharbh.dev/",
+            Self::Shulni => "https://hub.shulni.dev/",
+            Self::Prangri => "https://hub.prangri.dev/",
+        }
+    }
+
+    pub const fn market_url(self) -> &'static str {
+        match self {
+            Self::Sharbh => "https://market.sharbh.dev/",
+            Self::Shulni => "https://market.shulni.dev/",
+            Self::Prangri => "https://market.prangri.dev/",
+        }
+    }
+
+    pub const fn accent_hex(self) -> &'static str {
+        match self {
+            Self::Sharbh => "#c98a1c",
+            Self::Shulni => "#4c8bf5",
+            Self::Prangri => "#2e9e5b",
+        }
+    }
+}
+
+/// Static site layout mode emitted by `srx-hub`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SiteMode {
+    Hub,
+    Market,
+}
+
+impl SiteMode {
+    pub fn from_str_opt(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "hub" => Some(Self::Hub),
+            "market" => Some(Self::Market),
+            _ => None,
+        }
+    }
+}
+
+fn render_trinity_nav(brand: HubBrand, mode: SiteMode) -> String {
+    let mut links = vec![format!(
+        "<a href=\"{}\">{} Website</a>",
+        brand.website_url(),
+        brand.display_name()
+    )];
+    match mode {
+        SiteMode::Hub => {
+            links.push(format!(
+                "<a href=\"{}\">{} Marketplace</a>",
+                brand.market_url(),
+                brand.display_name()
+            ));
+            for other in HubBrand::ALL {
+                if other != brand {
+                    links.push(format!(
+                        "<a href=\"{}\">{} Hub</a>",
+                        other.hub_url(),
+                        other.display_name()
+                    ));
+                }
+            }
+        }
+        SiteMode::Market => {
+            links.push(format!(
+                "<a href=\"{}\">{} Hub</a>",
+                brand.hub_url(),
+                brand.display_name()
+            ));
+            for other in HubBrand::ALL {
+                if other != brand {
+                    links.push(format!(
+                        "<a href=\"{}\">{} Marketplace</a>",
+                        other.market_url(),
+                        other.display_name()
+                    ));
+                }
+            }
+        }
+    }
+    format!(
+        "<footer class=\"meta\"><nav class=\"nav\" aria-label=\"Sharbh Trinity\">{}</nav></footer>\n",
+        links.join(" | ")
+    )
+}
+
 const fn default_active_status() -> HubListingStatus {
     HubListingStatus::Active
 }
@@ -117,6 +257,8 @@ fn render_shard_html(
     root_version: u64,
     snapshot_version: u64,
     revocation_epoch: u64,
+    brand: HubBrand,
+    mode: SiteMode,
 ) -> String {
     let mut items = String::new();
     let mut visible_count = 0usize;
@@ -222,18 +364,39 @@ fn render_shard_html(
         String::new()
     };
 
+    let (css_href, breadcrumb_html) = match mode {
+        SiteMode::Hub => (
+            "../../style.css",
+            format!(
+                "<a href=\"../../index.html\">{} Hub</a> / <a href=\"../index.html\">Marketplace</a> / <span>{}</span>",
+                brand.display_name(),
+                escape_html(&shard.shard_id)
+            ),
+        ),
+        SiteMode::Market => (
+            "../style.css",
+            format!(
+                "<a href=\"{}\">{} Hub</a> / <a href=\"../index.html\">Marketplace</a> / <span>{}</span>",
+                brand.hub_url(),
+                brand.display_name(),
+                escape_html(&shard.shard_id)
+            ),
+        ),
+    };
+    let footer_nav = render_trinity_nav(brand, mode);
+
     format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
-<title>Sharbh Marketplace - {}</title>\n\
-<link rel=\"stylesheet\" href=\"../../style.css\">\n</head>\n<body>\n\
-<nav class=\"nav\"><a href=\"../../index.html\">Sharbh Hub</a> / <a href=\"../index.html\">Marketplace</a> / <span>{}</span></nav>\n\
+<title>{} Marketplace - {}</title>\n\
+<link rel=\"stylesheet\" href=\"{css_href}\">\n</head>\n<body>\n\
+<nav class=\"nav\">{breadcrumb_html}</nav>\n\
 <h1>{} <span class=\"badge\">page {}/{}</span></h1>\n\
 <p class=\"meta\">Tap: <code>{}</code> | Root v{root_version} | Snapshot v{snapshot_version} | CRL epoch {revocation_epoch} | Visible: {visible_count}{tomb_note} | 0 B JS</p>\n\
 <p>Search offline from the CLI:</p>\n\
 <pre><code>srx hub search --snapshot snapshot.json --root root.json --class {} --query term</code></pre>\n\
-{pager}{items}{pager}</body>\n</html>\n",
-        escape_html(&shard.shard_id),
+{pager}{items}{pager}{footer_nav}</body>\n</html>\n",
+        brand.display_name(),
         escape_html(&shard.shard_id),
         escape_html(&shard.facet),
         shard.page + 1,
@@ -249,6 +412,8 @@ fn render_marketplace_index_html(
     root_version: u64,
     snapshot_version: u64,
     revocation_epoch: u64,
+    brand: HubBrand,
+    mode: SiteMode,
 ) -> String {
     let mut facet_cards = String::new();
     let mut by_facet: BTreeMap<&str, (usize, usize, usize, Option<&str>)> = BTreeMap::new();
@@ -286,25 +451,46 @@ fn render_marketplace_index_html(
         );
     }
 
+    let (css_href, breadcrumb_html) = match mode {
+        SiteMode::Hub => (
+            "../style.css",
+            format!(
+                "<a href=\"../index.html\">{} Hub</a> / <span>Marketplace</span>",
+                brand.display_name()
+            ),
+        ),
+        SiteMode::Market => (
+            "style.css",
+            format!(
+                "<a href=\"{}\">{} Hub</a> / <span>Marketplace</span>",
+                brand.hub_url(),
+                brand.display_name()
+            ),
+        ),
+    };
+    let footer_nav = render_trinity_nav(brand, mode);
+
     format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
-<title>Sharbh Marketplace</title>\n\
-<link rel=\"stylesheet\" href=\"../style.css\">\n</head>\n<body>\n\
-<nav class=\"nav\"><a href=\"../index.html\">Sharbh Hub</a> / <span>Marketplace</span></nav>\n\
-<h1>Sharbh Marketplace</h1>\n\
+<title>{} Marketplace</title>\n\
+<link rel=\"stylesheet\" href=\"{css_href}\">\n</head>\n<body>\n\
+<nav class=\"nav\">{breadcrumb_html}</nav>\n\
+<h1>{} Marketplace</h1>\n\
 <p class=\"meta\">Tap: <code>{}</code> | Root v{root_version} | Snapshot v{snapshot_version} | CRL epoch {revocation_epoch} | Shards: {} | 0 B JS</p>\n\
 <p>Verify shards offline against the signed snapshot:</p>\n\
 <pre><code>srx hub search --snapshot snapshot.json --root root.json --query term</code></pre>\n\
 <h2>Facets</h2>\n\
 <table>\n<thead><tr><th>Facet</th><th>Pages</th><th>Visible</th><th>Total</th><th>Offline Search</th></tr></thead>\n<tbody>\n{facet_cards}</tbody>\n</table>\n\
-</body>\n</html>\n",
+{footer_nav}</body>\n</html>\n",
+        brand.display_name(),
+        brand.display_name(),
         escape_html(tap_id),
         shards.len(),
     )
 }
 
-/// Generates decoupled JSON display shards and `0 B JS` static HTML marketplace pages.
+/// Generates decoupled JSON display shards and `0 B JS` static HTML marketplace pages (`Sharbh`, `Hub`).
 pub fn build_marketplace_shards(
     tap_id: &str,
     manifests: &[HubManifest],
@@ -313,6 +499,32 @@ pub fn build_marketplace_shards(
     root_version: u64,
     snapshot_version: u64,
     revocation_epoch: u64,
+) -> Result<GeneratedMarketplace, HubError> {
+    build_marketplace_shards_for_site(
+        tap_id,
+        manifests,
+        listings,
+        revoked_manifest_sha256s,
+        root_version,
+        snapshot_version,
+        revocation_epoch,
+        HubBrand::Sharbh,
+        SiteMode::Hub,
+    )
+}
+
+/// Generates decoupled JSON display shards and `0 B JS` static HTML marketplace pages for a Trinity brand and layout mode.
+#[allow(clippy::too_many_arguments)]
+pub fn build_marketplace_shards_for_site(
+    tap_id: &str,
+    manifests: &[HubManifest],
+    listings: &[CatalogListingMeta],
+    revoked_manifest_sha256s: &[String],
+    root_version: u64,
+    snapshot_version: u64,
+    revocation_epoch: u64,
+    brand: HubBrand,
+    mode: SiteMode,
 ) -> Result<GeneratedMarketplace, HubError> {
     if !is_valid_tap_id(tap_id) {
         return Err(HubError::InvalidMetadata {
@@ -480,6 +692,8 @@ pub fn build_marketplace_shards(
                 root_version,
                 snapshot_version,
                 revocation_epoch,
+                brand,
+                mode,
             );
             if html.len() > HUB_MAX_DISPLAY_SHARD_GZIP_BYTES {
                 return Err(HubError::InvalidMetadata {
@@ -517,6 +731,8 @@ pub fn build_marketplace_shards(
         root_version,
         snapshot_version,
         revocation_epoch,
+        brand,
+        mode,
     );
     if index_html.len() > HUB_MAX_DISPLAY_SHARD_GZIP_BYTES {
         return Err(HubError::InvalidMetadata {

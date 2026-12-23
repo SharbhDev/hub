@@ -1,8 +1,10 @@
 //! File-based catalog publisher and env-only R2 SigV4 presigner for `srx-hub` operators.
 
 use crate::dsse::TufRoleDelegation;
-use crate::marketplace::{CatalogListingMeta, build_marketplace_shards};
-use crate::publish::emit_static_hub_dir_with_marketplace;
+use crate::marketplace::{
+    CatalogListingMeta, HubBrand, SiteMode, build_marketplace_shards_for_site,
+};
+use crate::publish::emit_static_site_dir;
 use crate::sigv4::{SigV4Error, SigV4PresignRequest, presign_r2_get_url};
 use crate::tuf::{
     HUB_DEFAULT_TAP_ID, HUB_SNAPSHOT_SCHEMA_VERSION, HubArtifactClass, HubDisplayShardDigest,
@@ -278,6 +280,25 @@ pub fn publish_catalog_from_files(
     out_dir: &Path,
     now_utc: i64,
 ) -> Result<usize, HubOpsError> {
+    publish_catalog_from_files_with_options(
+        catalog_path,
+        keys_dir,
+        out_dir,
+        now_utc,
+        HubBrand::Sharbh,
+        SiteMode::Hub,
+    )
+}
+
+/// Builds, self-verifies, and emits a branded static Hub or Marketplace site from catalog files.
+pub fn publish_catalog_from_files_with_options(
+    catalog_path: &Path,
+    keys_dir: &Path,
+    out_dir: &Path,
+    now_utc: i64,
+    brand: HubBrand,
+    mode: SiteMode,
+) -> Result<usize, HubOpsError> {
     let _ = check_no_symlink(catalog_path)?;
     let _ = check_no_symlink(keys_dir)?;
     let raw = fs::read_to_string(catalog_path).map_err(|e| HubOpsError::Io {
@@ -348,7 +369,7 @@ pub fn publish_catalog_from_files(
         targets_versions.insert(*class, spec.snapshot_version);
     }
 
-    let marketplace = build_marketplace_shards(
+    let marketplace = build_marketplace_shards_for_site(
         &spec.tap_id,
         &spec.manifests,
         &spec.listings,
@@ -356,6 +377,8 @@ pub fn publish_catalog_from_files(
         spec.root_version,
         spec.snapshot_version,
         spec.revocation_epoch,
+        brand,
+        mode,
     )?;
     let shard_digests: Vec<HubDisplayShardDigest> = marketplace
         .shards
@@ -421,11 +444,13 @@ pub fn publish_catalog_from_files(
         )?;
     }
 
-    Ok(emit_static_hub_dir_with_marketplace(
+    Ok(emit_static_site_dir(
         out_dir,
         &root,
         &snap,
         Some(&marketplace),
+        brand,
+        mode,
     )?)
 }
 

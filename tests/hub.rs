@@ -1063,3 +1063,110 @@ fn webseed_hash_streams_bep52_merkle_and_enforces_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_trinity_brands_and_market_root_layout_enforce_zero_js_invariants() {
+    let base = std::env::temp_dir().join(format!("srx_hub_trinity_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let bin = env!("CARGO_BIN_EXE_srx-hub");
+
+    for (brand, mode, expected_title, expected_link) in [
+        (
+            "sharbh",
+            "hub",
+            "Sharbh Hub Catalog",
+            "https://market.sharbh.dev/",
+        ),
+        (
+            "sharbh",
+            "market",
+            "Sharbh Marketplace",
+            "https://hub.sharbh.dev/",
+        ),
+        (
+            "shulni",
+            "hub",
+            "Shulni Hub Catalog",
+            "https://market.shulni.dev/",
+        ),
+        (
+            "shulni",
+            "market",
+            "Shulni Marketplace",
+            "https://hub.shulni.dev/",
+        ),
+        (
+            "prangri",
+            "hub",
+            "Prangri Hub Catalog",
+            "https://market.prangri.dev/",
+        ),
+        (
+            "prangri",
+            "market",
+            "Prangri Marketplace",
+            "https://hub.prangri.dev/",
+        ),
+    ] {
+        let out_dir = base.join(format!("{brand}-{mode}"));
+        let pub_out = std::process::Command::new(bin)
+            .args(["demo-publish", "--brand", brand, "--mode", mode, "--out"])
+            .arg(&out_dir)
+            .output()
+            .unwrap_or_else(|e| panic!("demo-publish {brand}/{mode}: {e}"));
+        assert!(
+            pub_out.status.success(),
+            "demo-publish {brand}/{mode} failed: {}",
+            String::from_utf8_lossy(&pub_out.stderr)
+        );
+        let ver_out = std::process::Command::new(bin)
+            .args(["verify", "--snapshot"])
+            .arg(out_dir.join("snapshot.json"))
+            .arg("--root")
+            .arg(out_dir.join("root.json"))
+            .arg("--shards-dir")
+            .arg(out_dir.join("shards"))
+            .arg("--allow-wasi-plugins")
+            .output()
+            .unwrap_or_else(|e| panic!("verify {brand}/{mode}: {e}"));
+        assert!(
+            ver_out.status.success(),
+            "verify {brand}/{mode} failed: {}",
+            String::from_utf8_lossy(&ver_out.stderr)
+        );
+        let index_html = std::fs::read_to_string(out_dir.join("index.html"))
+            .unwrap_or_else(|e| panic!("read index.html: {e}"));
+        assert!(
+            index_html.contains(expected_title),
+            "{brand}/{mode}: {index_html}"
+        );
+        assert!(
+            index_html.contains(expected_link),
+            "{brand}/{mode}: {index_html}"
+        );
+        let lower = index_html.to_ascii_lowercase();
+        assert!(!lower.contains("<script"));
+        assert!(!lower.contains("style="));
+        assert!(!lower.contains("type=\"search\""));
+
+        if mode == "market" {
+            assert!(out_dir.join("wasi_plugin-p0").join("index.html").is_file());
+            assert!(!out_dir.join("marketplace").exists());
+        } else {
+            assert!(out_dir.join("marketplace").join("index.html").is_file());
+            assert!(
+                out_dir
+                    .join("marketplace")
+                    .join("wasi_plugin-p0")
+                    .join("index.html")
+                    .is_file()
+            );
+        }
+        let headers = std::fs::read_to_string(out_dir.join("_headers"))
+            .unwrap_or_else(|e| panic!("read _headers: {e}"));
+        assert!(headers.contains("default-src 'none'"));
+        assert!(headers.contains("connect-src 'none'"));
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}

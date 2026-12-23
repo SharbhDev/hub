@@ -5,9 +5,11 @@
 
 use ed25519_dalek::SigningKey;
 use hub::dsse::TufRoleDelegation;
-use hub::marketplace::{CatalogListingMeta, build_marketplace_shards};
-use hub::ops::{generate_signing_key_file, presign_from_env, publish_catalog_from_files};
-use hub::publish::emit_static_hub_dir_with_marketplace;
+use hub::marketplace::{CatalogListingMeta, HubBrand, SiteMode, build_marketplace_shards_for_site};
+use hub::ops::{
+    generate_signing_key_file, presign_from_env, publish_catalog_from_files_with_options,
+};
+use hub::publish::emit_static_site_dir;
 use hub::tuf::{
     HUB_DEFAULT_TAP_ID, HUB_MAX_DISPLAY_SHARD_GZIP_BYTES, HUB_MAX_SNAPSHOT_BYTES,
     HUB_SNAPSHOT_SCHEMA_VERSION, HubArtifactClass, HubDisplayShard, HubDisplayShardDigest,
@@ -36,13 +38,17 @@ fn print_help() {
     println!(
         "  srx-hub verify --snapshot <path> --root <path> [--shards-dir <dir>] [--allow-wasi-plugins] [--now-utc <secs>]"
     );
-    println!("  srx-hub publish --catalog <path> --keys-dir <dir> --out <dir> [--now-utc <secs>]");
+    println!(
+        "  srx-hub publish --catalog <path> --keys-dir <dir> --out <dir> [--brand <sharbh|shulni|prangri>] [--mode <hub|market>] [--now-utc <secs>]"
+    );
     println!(
         "  srx-hub presign --host <host> --path </bucket/key> [--region auto] --amz-date <YYYYMMDDTHHMMSSZ> [--expires <secs>]"
     );
     println!("  srx-hub keygen --keys-dir <dir> --key-id <id> [--force]");
     println!("  srx-hub webseed-hash --file <path> [--piece-length <bytes>] [--url <https-url>]");
-    println!("  srx-hub demo-publish --out <dir>");
+    println!(
+        "  srx-hub demo-publish --out <dir> [--brand <sharbh|shulni|prangri>] [--mode <hub|market>]"
+    );
 }
 
 fn main() -> ExitCode {
@@ -203,12 +209,42 @@ fn main() -> ExitCode {
             let mut catalog: Option<PathBuf> = None;
             let mut keys_dir: Option<PathBuf> = None;
             let mut out_dir: Option<PathBuf> = None;
+            let mut brand = HubBrand::Sharbh;
+            let mut mode = SiteMode::Hub;
             let mut now_utc: i64 = 1_800_000_000;
             while let Some(arg) = args.next() {
                 match arg.as_str() {
                     "--catalog" => catalog = args.next().map(PathBuf::from),
                     "--keys-dir" => keys_dir = args.next().map(PathBuf::from),
                     "--out" => out_dir = args.next().map(PathBuf::from),
+                    "--brand" => {
+                        let Some(raw) = args.next() else {
+                            eprintln!("error: --brand requires sharbh, shulni, or prangri");
+                            return ExitCode::FAILURE;
+                        };
+                        match HubBrand::from_str_opt(&raw) {
+                            Some(b) => brand = b,
+                            None => {
+                                eprintln!(
+                                    "error: invalid --brand '{raw}' (expected sharbh, shulni, or prangri)"
+                                );
+                                return ExitCode::FAILURE;
+                            }
+                        }
+                    }
+                    "--mode" => {
+                        let Some(raw) = args.next() else {
+                            eprintln!("error: --mode requires hub or market");
+                            return ExitCode::FAILURE;
+                        };
+                        match SiteMode::from_str_opt(&raw) {
+                            Some(m) => mode = m,
+                            None => {
+                                eprintln!("error: invalid --mode '{raw}' (expected hub or market)");
+                                return ExitCode::FAILURE;
+                            }
+                        }
+                    }
                     "--now-utc" => {
                         if let Some(raw) = args.next()
                             && let Ok(parsed) = raw.parse::<i64>()
@@ -226,9 +262,16 @@ fn main() -> ExitCode {
                 eprintln!("error: --catalog, --keys-dir, and --out are required");
                 return ExitCode::FAILURE;
             };
-            match publish_catalog_from_files(&cat_path, &kdir, &out, now_utc) {
+            match publish_catalog_from_files_with_options(
+                &cat_path, &kdir, &out, now_utc, brand, mode,
+            ) {
                 Ok(bytes) => {
-                    println!("published signed hub to {} ({bytes} bytes)", out.display());
+                    println!(
+                        "published signed {} {:?} to {} ({bytes} bytes)",
+                        brand.slug(),
+                        mode,
+                        out.display()
+                    );
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
@@ -380,9 +423,43 @@ fn main() -> ExitCode {
         }
         "demo-publish" => {
             let mut out_dir: Option<PathBuf> = None;
+            let mut brand = HubBrand::Sharbh;
+            let mut mode = SiteMode::Hub;
             while let Some(arg) = args.next() {
-                if arg == "--out" {
-                    out_dir = args.next().map(PathBuf::from);
+                match arg.as_str() {
+                    "--out" => out_dir = args.next().map(PathBuf::from),
+                    "--brand" => {
+                        let Some(raw) = args.next() else {
+                            eprintln!("error: --brand requires sharbh, shulni, or prangri");
+                            return ExitCode::FAILURE;
+                        };
+                        match HubBrand::from_str_opt(&raw) {
+                            Some(b) => brand = b,
+                            None => {
+                                eprintln!(
+                                    "error: invalid --brand '{raw}' (expected sharbh, shulni, or prangri)"
+                                );
+                                return ExitCode::FAILURE;
+                            }
+                        }
+                    }
+                    "--mode" => {
+                        let Some(raw) = args.next() else {
+                            eprintln!("error: --mode requires hub or market");
+                            return ExitCode::FAILURE;
+                        };
+                        match SiteMode::from_str_opt(&raw) {
+                            Some(m) => mode = m,
+                            None => {
+                                eprintln!("error: invalid --mode '{raw}' (expected hub or market)");
+                                return ExitCode::FAILURE;
+                            }
+                        }
+                    }
+                    other => {
+                        eprintln!("error: unknown flag '{other}'");
+                        return ExitCode::FAILURE;
+                    }
                 }
             }
             let Some(out) = out_dir else {
@@ -415,9 +492,26 @@ fn main() -> ExitCode {
                 revoked_key_ids: vec![],
                 revoked_manifest_sha256s: vec![],
             };
+            let (tap_id, manifest_id, summary) = match brand {
+                HubBrand::Sharbh => (
+                    HUB_DEFAULT_TAP_ID,
+                    "plugins-wasi/echo",
+                    "Demo WASI 0.3 echo plugin with bounded capabilities.",
+                ),
+                HubBrand::Shulni => (
+                    brand.default_tap_id(),
+                    "plugins-wasi/sn-echo",
+                    "Demo Shulni (.sn) effect-checked echo package with bounded capabilities.",
+                ),
+                HubBrand::Prangri => (
+                    brand.default_tap_id(),
+                    "plugins-wasi/pn-echo",
+                    "Demo Prangri (pn) display-IR echo widget with bounded capabilities.",
+                ),
+            };
             let manifest = HubManifest {
                 schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
-                id: "plugins-wasi/echo".to_owned(),
+                id: manifest_id.to_owned(),
                 class: HubArtifactClass::WasiPlugin,
                 version: "0.1.0".to_owned(),
                 license_spdx: "Apache-2.0".to_owned(),
@@ -426,7 +520,7 @@ fn main() -> ExitCode {
                 chunk_size: 0,
                 chunk_sha256s: vec![],
                 mirrors: vec![MirrorLocator {
-                    url: "https://hub.sharbh.dev/objects/plugins-wasi/echo.wasm".to_owned(),
+                    url: format!("{}objects/{manifest_id}.wasm", brand.hub_url()),
                     commit_oid: None,
                     provider: "r2".to_owned(),
                 }],
@@ -448,7 +542,7 @@ fn main() -> ExitCode {
             tkeys.insert(HubArtifactClass::WasiPlugin, vec![("demo-1", &sk)]);
             let listings = vec![CatalogListingMeta {
                 id: manifest.id.clone(),
-                summary: "Demo WASI 0.3 echo plugin with bounded capabilities.".to_owned(),
+                summary: summary.to_owned(),
                 status: HubListingStatus::Active,
                 facet: None,
                 class: None,
@@ -458,14 +552,16 @@ fn main() -> ExitCode {
                 sha256: None,
             }];
             let manifests = [manifest];
-            let marketplace = match build_marketplace_shards(
-                HUB_DEFAULT_TAP_ID,
+            let marketplace = match build_marketplace_shards_for_site(
+                tap_id,
                 &manifests,
                 &listings,
                 &rev.revoked_manifest_sha256s,
                 root.version,
                 1,
                 rev.epoch,
+                brand,
+                mode,
             ) {
                 Ok(mp) => mp,
                 Err(e) => {
@@ -504,10 +600,12 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            match emit_static_hub_dir_with_marketplace(&out, &root, &snap, Some(&marketplace)) {
+            match emit_static_site_dir(&out, &root, &snap, Some(&marketplace), brand, mode) {
                 Ok(bytes) => {
                     println!(
-                        "published demo hub to {} ({bytes} bytes, {} shard(s))",
+                        "published demo {} {:?} to {} ({bytes} bytes, {} shard(s))",
+                        brand.slug(),
+                        mode,
                         out.display(),
                         marketplace.shards.len()
                     );
