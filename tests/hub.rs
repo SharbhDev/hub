@@ -791,7 +791,10 @@ fn marketplace_paginates_105_rows_commits_digests_and_hides_tombstones() {
     assert!(p0.contains("../skill-p1/"));
     assert!(p1.contains("../skill-p0/"));
     assert!(p0.contains("<details class=\"listing\" id=\"skills-pack-000\">"));
-    assert!(mp.index_html.contains("class=\"facet-chip\""));
+    assert!(mp.index_html.contains("class=\"filter-pill\""));
+    assert!(mp.index_html.contains("class=\"apple-hero\""));
+    assert!(mp.index_html.contains("class=\"telemetry-rail\""));
+    assert!(mp.index_html.contains("class=\"forge-beam\""));
     assert_eq!(mp.index_html.matches("class=\"pkg-card\"").count(), 18);
     assert!(!mp.index_html.contains("removed-pack"));
     assert!(!mp.index_html.contains("/index.html\""));
@@ -1162,7 +1165,18 @@ fn cli_trinity_brands_and_market_root_layout_enforce_zero_js_invariants() {
         );
         assert!(index_html.contains("<header class=\"site-header\">"));
         assert!(index_html.contains("class=\"cvd-toggle\""));
+        assert!(index_html.contains("class=\"apple-hero\""));
+        assert!(index_html.contains("class=\"telemetry-rail\""));
+        assert!(index_html.contains("href=\"/style-"));
         assert!(index_html.contains("<footer class=\"site-footer\">"));
+        let hashed_css_present = std::fs::read_dir(&out_dir)
+            .unwrap_or_else(|e| panic!("readdir out_dir: {e}"))
+            .filter_map(Result::ok)
+            .any(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.starts_with("style-") && n.ends_with(".css")
+            });
+        assert!(hashed_css_present, "{brand}/{mode} missing style-*.css");
         assert!(index_html.contains("<link rel=\"canonical\""));
         assert!(index_html.contains("<meta name=\"description\""));
         for origin in [

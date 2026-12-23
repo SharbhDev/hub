@@ -5,13 +5,16 @@ use crate::marketplace::{GeneratedMarketplace, HubBrand, SiteMode};
 use crate::tuf::{
     HUB_MAX_SNAPSHOT_BYTES, HubError, HubManifest, StaticHubSnapshot, TufRootMetadata,
 };
-use crate::ui::{FoundryPage, escape_html, render_foundry_css, render_foundry_page};
+use crate::ui::{
+    FoundryPage, ICON_ARROW_RIGHT, brand_mark_svg, css_asset_filename, escape_html,
+    render_foundry_css, render_foundry_page, render_terminal_stage,
+};
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
 
 /// Strict Cloudflare Pages `_headers` enforcing `0 B JS`, `style-src 'self'`, `connect-src 'none'`, and caching.
-pub const HUB_PAGES_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; style-src 'self'; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: DENY\n  Referrer-Policy: no-referrer\n\n/index.html\n  Cache-Control: public, max-age=60, must-revalidate\n\n/marketplace/*\n  Cache-Control: public, max-age=60, must-revalidate\n\n/shards/*\n  Cache-Control: public, max-age=60, must-revalidate\n\n/style.css\n  Cache-Control: public, max-age=3600, must-revalidate\n\n/snapshot.json\n  Cache-Control: public, max-age=60, must-revalidate\n\n/root.json\n  Cache-Control: public, max-age=300, must-revalidate\n\n/objects/*\n  Cache-Control: public, max-age=31536000, immutable\n";
+pub const HUB_PAGES_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; style-src 'self'; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: DENY\n  Referrer-Policy: no-referrer\n\n/index.html\n  Cache-Control: public, max-age=60, must-revalidate\n\n/marketplace/*\n  Cache-Control: public, max-age=60, must-revalidate\n\n/shards/*\n  Cache-Control: public, max-age=60, must-revalidate\n\n/style.css\n  Cache-Control: public, max-age=3600, must-revalidate\n\n/style-*.css\n  Cache-Control: public, max-age=31536000, immutable\n\n/snapshot.json\n  Cache-Control: public, max-age=60, must-revalidate\n\n/root.json\n  Cache-Control: public, max-age=300, must-revalidate\n\n/objects/*\n  Cache-Control: public, max-age=31536000, immutable\n";
 
 /// Compact accessible stylesheet with zero external fonts, images, or URLs.
 pub const HUB_STATIC_CSS: &str = ":root{color-scheme:light dark;font-family:system-ui,-apple-system,sans-serif;line-height:1.5}body{margin:2rem auto;max-width:72rem;padding:0 1rem}h1,h2{line-height:1.2}code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9rem}table{border-collapse:collapse;width:100%;margin-top:1rem}th,td{border:1px solid #8886;padding:.5rem;text-align:left;vertical-align:top;word-break:break-word}th{background:#8882}.meta{opacity:.8;font-size:.95rem}.nav,.pager{display:flex;gap:.75rem;align-items:center;flex-wrap:wrap;margin:1rem 0}.badge{display:inline-block;border:1px solid #8886;border-radius:999px;padding:.1rem .5rem;font-size:.78rem;font-weight:600}.badge-ok{border-color:#2e9e5b;color:#2e9e5b}.badge-warn{border-color:#c98a1c;color:#c98a1c}.badge-bad{border-color:#cc3b3b;color:#cc3b3b}details.listing{border:1px solid #8886;border-radius:.5rem;padding:.65rem .9rem;margin:.75rem 0}details.listing:target{border-color:#c98a1c;outline:2px solid #c98a1c66}details.listing summary{cursor:pointer;list-style:none}details.listing summary .anchor{text-decoration:none;opacity:.6;margin-right:.35rem}.meta-grid{display:grid;grid-template-columns:max-content 1fr;gap:.25rem .9rem;margin:.6rem 0}.meta-grid dt{font-weight:600;opacity:.85}.meta-grid dd{margin:0;word-break:break-word}\n";
@@ -66,37 +69,62 @@ pub fn render_branded_hub_html(
     }
 
     let name = brand.display_name();
+    let css_href = format!("/{}", css_asset_filename(brand));
+    let hero_mark = brand_mark_svg(brand, "hero", "hero-mark", 64);
+    let term_stage = render_terminal_stage(
+        &format!("srx hub verify · {}", brand.display_name()),
+        &[
+            (
+                "tc-dim",
+                "$ srx hub verify --snapshot snapshot.json --root root.json",
+            ),
+            (
+                "tc-ok",
+                &format!(
+                    "OK: verified DSSE v1 Ed25519 root=v{} manifests={} js=0 wasm=0",
+                    root.version,
+                    snapshot.manifest_envelopes.len()
+                ),
+            ),
+            (
+                "tc-info",
+                &format!(
+                    "    origin={}  policy=AirgapLocal  epoch={}",
+                    brand.hub_url(),
+                    snapshot.generated_utc_secs
+                ),
+            ),
+        ],
+    );
     let body = format!(
-        "<section class=\"hero\">\n\
-<div class=\"eyebrow\">{} SIGNED ARTIFACT HUB &middot; DSSE v1 Ed25519</div>\n\
-<h1>{name} Hub Catalog</h1>\n\
+        "<section class=\"apple-hero\">\n\
+{hero_mark}\
+<div class=\"hero-badge hero-badge--ok\"><span class=\"beacon-dot\" aria-hidden=\"true\"></span> {} SIGNED ARTIFACT HUB &middot; DSSE v1 Ed25519</div>\n\
+<h1 class=\"gradient-text\">{name} Hub Catalog</h1>\n\
 <p class=\"lead\">Static, cryptographically signed artifact index verified offline against <code>root.json</code> and <code>snapshot.json</code>. Zero JavaScript, zero cookies, AirgapLocal by default.</p>\n\
 <div class=\"btn-row\">\
-<a class=\"btn btn-primary\" href=\"marketplace/\">Browse Marketplace</a>\
-<a class=\"btn\" href=\"{}\">{} Marketplace</a>\
+<a class=\"btn btn-primary\" href=\"marketplace/\">Browse Marketplace {ICON_ARROW_RIGHT}</a>\
+<a class=\"btn\" href=\"{}\">{name} Marketplace</a>\
 <a class=\"btn\" href=\"{}\">{name} Website</a>\
 <a class=\"btn\" href=\"{}\">{name} App</a>\
 </div>\n\
-<div class=\"kpi-strip\">\
-<div class=\"kpi\"><strong>{}</strong><span>Signed Artifacts</span></div>\
-<div class=\"kpi\"><strong>v{}</strong><span>Schema</span></div>\
-<div class=\"kpi\"><strong>v{}</strong><span>TUF Root</span></div>\
-<div class=\"kpi\"><strong>{}</strong><span>UTC Epoch</span></div>\
-</div>\n\
+{term_stage}\
 </section>\n\
-<div class=\"panel\"><strong>Verify This Snapshot Offline</strong><p>Check signatures, thresholds, and anti-rollback epochs locally:</p>\
-<pre><code>srx hub verify --snapshot snapshot.json --root root.json</code></pre></div>\n\
-<h2>Signed Artifacts</h2>\n\
+<section class=\"telemetry-rail\" aria-label=\"Snapshot metrics\"><div class=\"rail-grid\">\
+<div class=\"rail-cell\"><span class=\"rail-num\">{}</span><span class=\"rail-lbl\">Signed Artifacts</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">v{}</span><span class=\"rail-lbl\">Schema</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">v{}</span><span class=\"rail-lbl\">TUF Root</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">0 B</span><span class=\"rail-lbl\">JS / WASM</span></div>\
+</div></section>\n\
+<div class=\"section-head\"><div><h2>Signed Artifacts</h2><p>Cryptographically verified entries committed in <code>snapshot.json</code>.</p></div></div>\n\
 <div class=\"table-scroll\"><table>\n<thead><tr><th>ID</th><th>Class</th><th>Version</th><th>License</th><th>SHA-256</th></tr></thead>\n<tbody>\n{rows}</tbody>\n</table></div>",
         name.to_ascii_uppercase(),
         brand.market_url(),
-        name,
         brand.website_url(),
         brand.app_url(),
         snapshot.manifest_envelopes.len(),
         snapshot.schema_version,
         root.version,
-        snapshot.generated_utc_secs,
     );
     let title = format!("{name} Hub Catalog");
     let desc = format!(
@@ -110,7 +138,7 @@ pub fn render_branded_hub_html(
         title: &title,
         description: &desc,
         canonical: brand.hub_url(),
-        css_href: "style.css",
+        css_href: &css_href,
         body_html: &body,
         pill_label: "Hub · 0 B JS",
         pill_ok: true,
@@ -159,33 +187,52 @@ pub fn render_branded_app_html(
 <div class=\"panel\"><h3>Zero Stored Secrets</h3><p>Static portal ships 0 B JS, 0 B WASM, zero cookies, and strict <code>connect-src 'none'</code>.</p></div>",
         ),
     };
+    let css_href = format!("/{}", css_asset_filename(brand));
+    let hero_mark = brand_mark_svg(brand, "hero", "hero-mark", 64);
+    let term_stage = render_terminal_stage(
+        &format!("{} local quickstart", brand.display_name()),
+        &[
+            ("tc-dim", &format!("$ {quickstart}")),
+            (
+                "tc-ok",
+                &format!(
+                    "OK: root=v{} signed_items={} default=AirgapLocal",
+                    root.version,
+                    snapshot.manifest_envelopes.len()
+                ),
+            ),
+            (
+                "tc-info",
+                "    csp=connect-src 'none'  js=0B  wasm=0B  cookies=0",
+            ),
+        ],
+    );
     let body = format!(
-        "<section class=\"hero\">\n\
-<div class=\"eyebrow\">{eyebrow}</div>\n\
-<h1>{headline}</h1>\n\
+        "<section class=\"apple-hero\">\n\
+{hero_mark}\
+<div class=\"hero-badge\">{eyebrow}</div>\n\
+<h1 class=\"gradient-text\">{headline}</h1>\n\
 <p class=\"lead\">{lead}</p>\n\
 <div class=\"btn-row\">\
-<a class=\"btn btn-primary\" href=\"{drills_url}\" rel=\"noopener noreferrer\">{drills_label}</a>\
+<a class=\"btn btn-primary\" href=\"{drills_url}\" rel=\"noopener noreferrer\">{drills_label} {ICON_ARROW_RIGHT}</a>\
 <a class=\"btn\" href=\"{}\">{name} Marketplace</a>\
 <a class=\"btn\" href=\"{}\">{name} Hub</a>\
 <a class=\"btn\" href=\"{}\">{name} Website</a>\
 </div>\n\
-<div class=\"kpi-strip\">\
-<div class=\"kpi\"><strong>0 B JS</strong><span>App Portal</span></div>\
-<div class=\"kpi\"><strong>v{}</strong><span>TUF Root</span></div>\
-<div class=\"kpi\"><strong>{}</strong><span>Signed Items</span></div>\
-<div class=\"kpi\"><strong>AirgapLocal</strong><span>Default Mode</span></div>\
-</div>\n\
+{term_stage}\
 </section>\n\
-<div class=\"grid-3\">{cards}</div>\n\
-<div class=\"panel\"><strong>Local CLI Quickstart</strong><p>Run verification and workspace checks locally with zero cloud dependency:</p>\
-<pre><code>{}</code></pre></div>",
+<section class=\"telemetry-rail\" aria-label=\"App portal metrics\"><div class=\"rail-grid\">\
+<div class=\"rail-cell\"><span class=\"rail-num\">0 B JS</span><span class=\"rail-lbl\">App Portal</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">v{}</span><span class=\"rail-lbl\">TUF Root</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">{}</span><span class=\"rail-lbl\">Signed Items</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">Airgap</span><span class=\"rail-lbl\">Default Mode</span></div>\
+</div></section>\n\
+<div class=\"grid-3\">{cards}</div>",
         brand.market_url(),
         brand.hub_url(),
         brand.website_url(),
         root.version,
         snapshot.manifest_envelopes.len(),
-        escape_html(quickstart),
     );
     let title = format!("{name} App");
     let desc = format!(
@@ -197,7 +244,7 @@ pub fn render_branded_app_html(
         title: &title,
         description: &desc,
         canonical: brand.app_url(),
-        css_href: "style.css",
+        css_href: &css_href,
         body_html: &body,
         pill_label: "App · 0 B JS",
         pill_ok: false,
@@ -207,13 +254,16 @@ pub fn render_branded_app_html(
 fn render_404_html(brand: HubBrand, mode: SiteMode) -> String {
     let origin = brand.origin_url(mode);
     let name = brand.display_name();
+    let css_href = format!("/{}", css_asset_filename(brand));
+    let hero_mark = brand_mark_svg(brand, "hero", "hero-mark", 64);
     let body = format!(
-        "<section class=\"hero\">\n\
-<div class=\"eyebrow\">HTTP 404 &middot; NOT FOUND</div>\n\
-<h1>Page not found on {name}</h1>\n\
+        "<section class=\"apple-hero apple-hero--compact\">\n\
+{hero_mark}\
+<div class=\"hero-badge\">HTTP 404 &middot; NOT FOUND</div>\n\
+<h1 class=\"gradient-text\">Page not found on {name}</h1>\n\
 <p class=\"lead\">The requested path does not exist on this static origin. Use the links below to return to a verified surface.</p>\n\
 <div class=\"btn-row\">\
-<a class=\"btn btn-primary\" href=\"{origin}\">Return Home</a>\
+<a class=\"btn btn-primary\" href=\"{origin}\">Return Home {ICON_ARROW_RIGHT}</a>\
 <a class=\"btn\" href=\"{}\">{name} Hub</a>\
 <a class=\"btn\" href=\"{}\">{name} Marketplace</a>\
 <a class=\"btn\" href=\"{}\">{name} App</a>\
@@ -229,7 +279,7 @@ fn render_404_html(brand: HubBrand, mode: SiteMode) -> String {
         title: &format!("404 Not Found — {name}"),
         description: &format!("Requested page was not found on {origin}."),
         canonical: origin,
-        css_href: "/style.css",
+        css_href: &css_href,
         body_html: &body,
         pill_label: "404 · 0 B JS",
         pill_ok: false,
@@ -434,6 +484,12 @@ pub fn emit_static_site_dir(
     fs::write(out_dir.join("style.css"), css.as_bytes()).map_err(|e| {
         HubError::InvalidMetadata {
             detail: format!("write style.css: {e}"),
+        }
+    })?;
+    let hashed_css_name = css_asset_filename(brand);
+    fs::write(out_dir.join(&hashed_css_name), css.as_bytes()).map_err(|e| {
+        HubError::InvalidMetadata {
+            detail: format!("write {hashed_css_name}: {e}"),
         }
     })?;
     fs::write(out_dir.join("_headers"), HUB_PAGES_HEADERS).map_err(|e| {

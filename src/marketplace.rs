@@ -253,6 +253,35 @@ fn compute_shard_slugs(rows: &[HubDisplayRow]) -> Vec<Option<String>> {
     out
 }
 
+fn pretty_facet_label(facet: &str) -> String {
+    match facet {
+        "theme" => "Themes".to_owned(),
+        "skill" => "Skills".to_owned(),
+        "cedar_policy_pack" => "Cedar Policies".to_owned(),
+        "wasi_plugin" => "WASI Plugins".to_owned(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn friendly_listing_title(id: &str) -> String {
+    let raw = id.rsplit('/').next().unwrap_or(id);
+    raw.split(['-', '_'])
+        .filter(|s| !s.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                None => String::new(),
+                Some(first) => {
+                    let mut out = first.to_ascii_uppercase().to_string();
+                    out.push_str(chars.as_str());
+                    out
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn render_shard_html(
     shard: &HubDisplayShard,
     tap_id: &str,
@@ -362,9 +391,10 @@ fn render_shard_html(
         String::new()
     };
 
-    let (css_href, breadcrumb_html, canonical) = match mode {
+    let css_href = format!("/{}", crate::ui::css_asset_filename(brand));
+    let hero_mark = crate::ui::brand_mark_svg(brand, "hero", "hero-mark", 56);
+    let (breadcrumb_html, canonical) = match mode {
         SiteMode::Hub => (
-            "../../style.css",
             format!(
                 "<a href=\"../../\">{} Hub</a> / <a href=\"../\">Marketplace</a> / <span>{}</span>",
                 brand.display_name(),
@@ -373,7 +403,6 @@ fn render_shard_html(
             format!("{}marketplace/{}/", brand.hub_url(), shard.shard_id),
         ),
         SiteMode::Market | SiteMode::App => (
-            "../style.css",
             format!(
                 "<a href=\"{}\">{} Hub</a> / <a href=\"../\">Marketplace</a> / <span>{}</span>",
                 brand.hub_url(),
@@ -383,26 +412,33 @@ fn render_shard_html(
             format!("{}{}/", brand.market_url(), shard.shard_id),
         ),
     };
+    let facet_label = pretty_facet_label(&shard.facet);
     let body = format!(
         "<p class=\"breadcrumb\">{breadcrumb_html}</p>\n\
-<section class=\"hero\">\n\
-<div class=\"eyebrow\">{} MARKETPLACE SHARD &middot; 0 B JS</div>\n\
-<h1>{} <span class=\"badge\">page {}/{}</span></h1>\n\
-<p class=\"lead\">Static signed display shard verified offline against the {name} Hub DSSE snapshot.</p>\n\
-<div class=\"kpi-strip\">\
-<div class=\"kpi\"><strong>{visible_count}</strong><span>Visible</span></div>\
-<div class=\"kpi\"><strong>v{root_version}</strong><span>TUF Root</span></div>\
-<div class=\"kpi\"><strong>v{snapshot_version}</strong><span>Snapshot</span></div>\
-<div class=\"kpi\"><strong>{revocation_epoch}</strong><span>CRL Epoch</span></div>\
+<section class=\"apple-hero apple-hero--compact\">\n\
+{hero_mark}\
+<div class=\"hero-badge\">{} MARKETPLACE SHARD &middot; PAGE {}/{}</div>\n\
+<h1 class=\"gradient-text\">{}</h1>\n\
+<p class=\"lead\">Static signed display shard verified offline against the {name} Hub DSSE snapshot{tomb_note}.</p>\n\
+<div class=\"btn-row\">\
+<a class=\"btn\" href=\"../\">Back to Marketplace</a>\
+<a class=\"btn\" href=\"{}\">{name} Hub</a>\
 </div>\n\
 </section>\n\
-<div class=\"panel\"><strong>Offline CLI Search</strong><p>Verify this shard locally before installing{tomb_note}:</p>\
-<pre><code>srx hub search --snapshot snapshot.json --root root.json --class {} --query term</code></pre></div>\n\
+<section class=\"telemetry-rail\" aria-label=\"Shard metrics\"><div class=\"rail-grid\">\
+<div class=\"rail-cell\"><span class=\"rail-num\">{visible_count}</span><span class=\"rail-lbl\">Visible</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">v{root_version}</span><span class=\"rail-lbl\">TUF Root</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">v{snapshot_version}</span><span class=\"rail-lbl\">Snapshot</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">{revocation_epoch}</span><span class=\"rail-lbl\">CRL Epoch</span></div>\
+</div></section>\n\
+<div class=\"panel\"><strong>Offline CLI Search</strong><p>Verify this shard locally before installing:</p>\
+<pre class=\"card-cmd\"><code>srx hub search --snapshot snapshot.json --root root.json --class {} --query term</code></pre></div>\n\
 {pager}{items}{pager}",
         brand.display_name().to_ascii_uppercase(),
-        escape_html(&shard.facet),
         shard.page + 1,
         shard.total_pages,
+        escape_html(&facet_label),
+        brand.hub_url(),
         escape_html(&shard.facet),
         name = brand.display_name(),
     );
@@ -421,7 +457,7 @@ fn render_shard_html(
         title: &title,
         description: &desc,
         canonical: &canonical,
-        css_href,
+        css_href: &css_href,
         body_html: &body,
         pill_label: "Market · 0 B JS",
         pill_ok: true,
@@ -438,7 +474,6 @@ fn render_marketplace_index_html(
     mode: SiteMode,
 ) -> String {
     let mut facet_cards = String::new();
-    let mut facet_chips = String::new();
     let mut featured_cards = String::new();
     let mut featured_count = 0usize;
     let mut total_visible_listings = 0usize;
@@ -485,6 +520,9 @@ fn render_marketplace_index_html(
                 } else {
                     row.summary.as_str()
                 };
+                let visual_html = crate::ui::theme_swatch_bar(&row.id)
+                    .unwrap_or_else(|| crate::ui::class_icon_chip(row.class.as_str()).to_owned());
+                let pretty_title = friendly_listing_title(&row.id);
                 let cmd_html = match row.install_command() {
                     Some(cmd) => format!(
                         "<pre class=\"card-cmd\"><code>{}</code></pre>",
@@ -493,34 +531,48 @@ fn render_marketplace_index_html(
                     None => String::new(),
                 };
                 featured_cards.push_str(&format!(
-                    "<article class=\"pkg-card\">\n\
+                    "<article class=\"pkg-card\" data-facet=\"{}\">\n\
+<div class=\"card-visual\">{visual_html}</div>\n\
 <div class=\"card-top\"><span class=\"badge\">{}</span> {tier_badge}{status_badge}</div>\n\
-<div class=\"card-title\"><a href=\"{href}\">{}</a><span class=\"card-ver\">v{}</span></div>\n\
+<div class=\"card-head\"><div class=\"card-title-row\"><a href=\"{href}\">{}</a><span class=\"card-ver\">v{}</span></div><span class=\"card-id\">{}</span></div>\n\
 <p class=\"card-desc\">{}</p>\n\
 {cmd_html}\n\
-<div class=\"card-foot\"><span>{} &middot; {} B</span><a href=\"{href}\">Inspect &rarr;</a></div>\n\
+<div class=\"card-foot\"><span>{} &middot; {} B</span><a href=\"{href}\">Inspect {}</a></div>\n\
 </article>\n",
-                    escape_html(row.class.as_str()),
-                    escape_html(&row.id),
+                    escape_html(&s.shard.facet),
+                    escape_html(&pretty_facet_label(row.class.as_str())),
+                    escape_html(&pretty_title),
                     escape_html(&row.version),
+                    escape_html(&row.id),
                     escape_html(summary_text),
                     escape_html(&row.license_spdx),
                     row.byte_size,
+                    crate::ui::ICON_ARROW_RIGHT,
                 ));
             }
         }
     }
 
     let facet_count = by_facet.len();
-    for (facet, (pages, visible, total, first_id)) in by_facet {
-        let target = first_id.unwrap_or(facet);
+    let mut filter_inputs = String::from(
+        "<input class=\"filter-input\" type=\"radio\" name=\"cat-filter\" id=\"flt-all\" checked>\n",
+    );
+    let mut filter_pills = format!(
+        "<label class=\"filter-pill\" for=\"flt-all\"><span>All</span><span class=\"facet-count\">{total_visible_listings}</span></label>\n"
+    );
+    for (facet, (pages, visible, total, first_id)) in &by_facet {
+        let target = first_id.unwrap_or(*facet);
         let target_esc = escape_html(target);
         let facet_esc = escape_html(facet);
-        facet_chips.push_str(&format!(
-            "<a class=\"facet-chip\" href=\"{target_esc}/\"><span>{facet_esc}</span><span class=\"facet-count\">{visible}</span></a>\n"
+        let label_esc = escape_html(&pretty_facet_label(facet));
+        filter_inputs.push_str(&format!(
+            "<input class=\"filter-input\" type=\"radio\" name=\"cat-filter\" id=\"flt-{facet_esc}\">\n"
+        ));
+        filter_pills.push_str(&format!(
+            "<label class=\"filter-pill\" for=\"flt-{facet_esc}\"><span>{label_esc}</span><span class=\"facet-count\">{visible}</span></label>\n"
         ));
         facet_cards.push_str(&format!(
-            "<tr><td><a href=\"{target_esc}/\"><strong>{facet_esc}</strong></a></td><td>{pages}</td><td>{visible}</td><td>{total}</td><td><code>srx hub search --class {facet_esc} --query term</code></td></tr>\n"
+            "<tr><td><a href=\"{target_esc}/\"><strong>{label_esc}</strong></a></td><td>{pages}</td><td>{visible}</td><td>{total}</td><td><code>srx hub search --class {facet_esc} --query term</code></td></tr>\n"
         ));
     }
 
@@ -530,29 +582,49 @@ fn render_marketplace_index_html(
         );
     }
 
-    let facet_section = if facet_chips.is_empty() {
-        String::new()
-    } else {
-        format!("<h2>Browse by Facet</h2>\n<div class=\"facet-bar\">\n{facet_chips}</div>\n")
-    };
-    let featured_section = if featured_cards.is_empty() {
+    let catalog_section = if featured_cards.is_empty() {
         String::new()
     } else {
         let more_note = if total_visible_listings > featured_count {
             format!(
-                "<p class=\"meta\">Showing {featured_count} of {total_visible_listings} signed listings. Open a facet above for full paginated shards.</p>\n"
+                "<p class=\"meta\">Showing {featured_count} of {total_visible_listings} signed listings. Open a shard below for full paginated listings.</p>"
             )
         } else {
-            String::new()
+            "<p>Filter by facet instantaneously with pure CSS — zero JavaScript executed.</p>"
+                .to_owned()
         };
         format!(
-            "<h2>Featured Catalog Listings</h2>\n{more_note}<div class=\"card-grid\">\n{featured_cards}</div>\n"
+            "<div class=\"catalog-scope\">\n\
+<div class=\"section-head\"><div><h2>Signed Catalog</h2>{more_note}</div></div>\n\
+{filter_inputs}<div class=\"filter-bar\" role=\"group\" aria-label=\"Filter catalog by facet\">\n{filter_pills}</div>\n\
+<div class=\"card-grid spotlight-grid\">\n{featured_cards}</div>\n\
+</div>\n"
         )
     };
 
-    let (css_href, breadcrumb_html, canonical) = match mode {
+    let css_href = format!("/{}", crate::ui::css_asset_filename(brand));
+    let hero_mark = crate::ui::brand_mark_svg(brand, "hero", "hero-mark", 64);
+    let term_stage = crate::ui::render_terminal_stage(
+        &format!("srx hub · {}", brand.display_name()),
+        &[
+            (
+                "tc-dim",
+                "$ srx hub verify --snapshot snapshot.json --root root.json",
+            ),
+            (
+                "tc-ok",
+                &format!(
+                    "OK: verified tap={tap_id} listings={total_visible_listings} facets={facet_count} root=v{root_version}"
+                ),
+            ),
+            (
+                "tc-info",
+                &format!("    crl_epoch={revocation_epoch}  js=0B  wasm=0B  mode=AirgapLocal"),
+            ),
+        ],
+    );
+    let (breadcrumb_html, canonical) = match mode {
         SiteMode::Hub => (
-            "../style.css",
             format!(
                 "<a href=\"../\">{} Hub</a> / <span>Marketplace</span>",
                 brand.display_name()
@@ -560,7 +632,6 @@ fn render_marketplace_index_html(
             format!("{}marketplace/", brand.hub_url()),
         ),
         SiteMode::Market | SiteMode::App => (
-            "style.css",
             format!(
                 "<a href=\"{}\">{} Hub</a> / <span>Marketplace</span>",
                 brand.hub_url(),
@@ -571,35 +642,34 @@ fn render_marketplace_index_html(
     };
     let body = format!(
         "<p class=\"breadcrumb\">{breadcrumb_html}</p>\n\
-<section class=\"hero\">\n\
-<div class=\"eyebrow\">{} ZERO-JS CATALOG DISCOVERY &middot; TAP {tap_upper}</div>\n\
-<h1>{} Marketplace</h1>\n\
+<section class=\"apple-hero\">\n\
+{hero_mark}\
+<div class=\"hero-badge hero-badge--ok\"><span class=\"beacon-dot\" aria-hidden=\"true\"></span> LIVE SIGNED CATALOG &middot; {total_visible_listings} PACKAGES &middot; 0 B JS</div>\n\
+<h1 class=\"gradient-text\">{} Marketplace</h1>\n\
 <p class=\"lead\">Static, signed catalog discovery over DSSE v1 Ed25519 snapshots. Zero JavaScript, zero WebAssembly, zero cookies, and AirgapLocal verification by default.</p>\n\
 <div class=\"btn-row\">\
-<a class=\"btn btn-primary\" href=\"{}\">Open {} Hub</a>\
+<a class=\"btn btn-primary\" href=\"{}\">Open {} Hub {}</a>\
 <a class=\"btn\" href=\"{}\">{} Website</a>\
 <a class=\"btn\" href=\"{}\">{} App</a>\
 </div>\n\
-<div class=\"kpi-strip\">\
-<div class=\"kpi\"><strong>{total_visible_listings}</strong><span>Signed Listings</span></div>\
-<div class=\"kpi\"><strong>{facet_count}</strong><span>Catalog Facets</span></div>\
-<div class=\"kpi\"><strong>v{root_version}</strong><span>TUF Root</span></div>\
-<div class=\"kpi\"><strong>{revocation_epoch}</strong><span>CRL Epoch</span></div>\
-</div>\n\
+{term_stage}\
 </section>\n\
-{facet_section}{featured_section}<div class=\"panel\"><strong>Verify and Search Offline</strong><p>Query signed display shards locally with <code>srx</code>:</p>\
-<pre><code>srx hub search --snapshot snapshot.json --root root.json --query term</code></pre></div>\n\
-<h2>Catalog Facets</h2>\n\
+<section class=\"telemetry-rail\" aria-label=\"Catalog metrics\"><div class=\"rail-grid\">\
+<div class=\"rail-cell\"><span class=\"rail-num\">{total_visible_listings}</span><span class=\"rail-lbl\">Signed Listings</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">{facet_count}</span><span class=\"rail-lbl\">Catalog Facets</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">v{root_version}</span><span class=\"rail-lbl\">TUF Root</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">{revocation_epoch}</span><span class=\"rail-lbl\">CRL Epoch</span></div>\
+</div></section>\n\
+{catalog_section}<div class=\"section-head\"><div><h2>Catalog Facets</h2><p>Direct links to paginated, offline-verifiable display shards.</p></div></div>\n\
 <div class=\"table-scroll\"><table>\n<thead><tr><th>Facet</th><th>Pages</th><th>Visible</th><th>Total</th><th>Offline Search</th></tr></thead>\n<tbody>\n{facet_cards}</tbody>\n</table></div>",
-        brand.display_name().to_ascii_uppercase(),
         brand.display_name(),
         brand.hub_url(),
         brand.display_name(),
+        crate::ui::ICON_ARROW_RIGHT,
         brand.website_url(),
         brand.display_name(),
         brand.app_url(),
         brand.display_name(),
-        tap_upper = escape_html(&tap_id.to_ascii_uppercase()),
     );
     let title = format!("{} Marketplace", brand.display_name());
     let desc = format!(
@@ -612,7 +682,7 @@ fn render_marketplace_index_html(
         title: &title,
         description: &desc,
         canonical: &canonical,
-        css_href,
+        css_href: &css_href,
         body_html: &body,
         pill_label: "Market · 0 B JS",
         pill_ok: true,
