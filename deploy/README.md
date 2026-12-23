@@ -20,16 +20,16 @@ Create six Cloudflare Pages projects before live deploy:
 
 ## `TUF` Signing Key Bootstrap
 
-1. Generate the four isolated Ed25519 signing seeds inside a `0700` directory:
+1. Generate the five isolated Ed25519 signing seeds inside a `0700` directory:
 
 ```text
 mkdir -p ./hub-keys && chmod 700 ./hub-keys
-for k in root-1 themes-1 skills-1 policies-1; do
+for k in root-1 themes-1 skills-1 policies-1 evals-1; do
   srx-hub keygen --keys-dir ./hub-keys --key-id "$k"
 done
 ```
 
-2. Pack the four seeds into one `0600` JSON secret file without printing secrets to stdout:
+2. Pack the five seeds into one `0600` JSON secret file without printing secrets to stdout:
 
 ```text
 srx-hub pack-keys --keys-dir ./hub-keys --out ./srx-hub-keys.json

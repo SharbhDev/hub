@@ -10,20 +10,22 @@ use crate::tuf::{
     HUB_DEFAULT_TAP_ID, HUB_SNAPSHOT_SCHEMA_VERSION, HubArtifactClass, HubDisplayShardDigest,
     HubError, HubManifest, HubSnapshotSigningKeys, HubSnapshotVersions, HubVerifyOptions,
     TufClientState, TufRevocationMetadata, TufRootMetadata, build_signed_hub_snapshot_with_shards,
-    validate_display_shard, verify_static_hub_snapshot,
+    is_allowed_hub_spdx, is_valid_sha256_lower, validate_display_shard, verify_static_hub_snapshot,
 };
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
 pub const R2_ACCESS_KEY_ENV: &str = "SRX_HUB_R2_ACCESS_KEY_ID";
 pub const R2_SECRET_KEY_ENV: &str = "SRX_HUB_R2_SECRET_ACCESS_KEY";
-pub const DEFAULT_CATALOG_KEY_IDS: [&str; 4] = ["policies-1", "root-1", "skills-1", "themes-1"];
+pub const DEFAULT_CATALOG_KEY_IDS: [&str; 5] =
+    ["evals-1", "policies-1", "root-1", "skills-1", "themes-1"];
 
 const fn default_one() -> u8 {
     1
@@ -638,4 +640,234 @@ pub fn pack_signing_keys_json(
         detail: e.to_string(),
     })?;
     Ok(pubkeys)
+}
+
+/// Summary emitted by [`verify_catalog_artifacts`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogCheckReport {
+    pub catalog_path: String,
+    pub tap_id: String,
+    pub manifests_checked: usize,
+    pub listings_checked: usize,
+    pub classes: BTreeSet<String>,
+}
+
+fn validate_catalog_manifest_id(id: &str, class: HubArtifactClass) -> Result<(), HubOpsError> {
+    if id.is_empty()
+        || id.starts_with('/')
+        || id.contains(['\\', '\0'])
+        || id
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(HubOpsError::Parse {
+            detail: format!("unsafe manifest id '{id}'"),
+        });
+    }
+    let prefix = class.delegation_prefix();
+    if !id.starts_with(prefix) {
+        return Err(HubOpsError::Parse {
+            detail: format!(
+                "manifest '{id}' must start with delegation prefix '{prefix}' for class '{}'",
+                class.as_str()
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn local_artifact_ext(class: HubArtifactClass) -> Option<&'static str> {
+    match class {
+        HubArtifactClass::Theme => Some(".toml"),
+        HubArtifactClass::Skill => Some(".md"),
+        HubArtifactClass::CedarPolicyPack => Some(".cedar"),
+        HubArtifactClass::EvalSmokeSuite => Some(".json"),
+        HubArtifactClass::WasiPlugin => Some(".wasm"),
+        HubArtifactClass::ModelWeight => None,
+    }
+}
+
+fn stream_file_sha256_hex(path: &Path) -> Result<String, HubOpsError> {
+    let mut file = fs::File::open(path).map_err(|e| HubOpsError::Io {
+        path: path.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| HubOpsError::Io {
+            path: path.display().to_string(),
+            detail: e.to_string(),
+        })?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest: [u8; 32] = hasher.finalize().into();
+    Ok(encode_hex_lower(&digest))
+}
+
+/// Audits a `CatalogPublishSpec` JSON file and verifies every local artifact digest and size.
+pub fn verify_catalog_artifacts(
+    catalog_path: &Path,
+    artifacts_dir: &Path,
+) -> Result<CatalogCheckReport, HubOpsError> {
+    let cat_meta = check_no_symlink(catalog_path)?;
+    if !cat_meta.file_type().is_file() {
+        return Err(HubOpsError::Io {
+            path: catalog_path.display().to_string(),
+            detail: "catalog must be a regular non-symlink file".to_owned(),
+        });
+    }
+    let dir_meta = check_no_symlink(artifacts_dir)?;
+    if !dir_meta.file_type().is_dir() {
+        return Err(HubOpsError::Io {
+            path: artifacts_dir.display().to_string(),
+            detail: "artifacts_dir must be a real directory".to_owned(),
+        });
+    }
+
+    let raw = fs::read_to_string(catalog_path).map_err(|e| HubOpsError::Io {
+        path: catalog_path.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    let spec: CatalogPublishSpec = serde_json::from_str(&raw).map_err(|e| HubOpsError::Parse {
+        detail: e.to_string(),
+    })?;
+    if spec.root_key_ids.is_empty() {
+        return Err(HubOpsError::Parse {
+            detail: "root_key_ids must not be empty".to_owned(),
+        });
+    }
+    if spec.manifests.is_empty() {
+        return Err(HubOpsError::Parse {
+            detail: "manifests must not be empty".to_owned(),
+        });
+    }
+
+    let mut seen_ids = BTreeSet::new();
+    let mut classes = BTreeSet::new();
+    for manifest in &spec.manifests {
+        validate_catalog_manifest_id(&manifest.id, manifest.class)?;
+        if !seen_ids.insert(manifest.id.clone()) {
+            return Err(HubOpsError::Parse {
+                detail: format!("duplicate manifest id '{}'", manifest.id),
+            });
+        }
+        let Some(delegation) = spec.target_delegations.get(&manifest.class) else {
+            return Err(HubOpsError::Parse {
+                detail: format!(
+                    "missing target_delegations entry for class '{}'",
+                    manifest.class.as_str()
+                ),
+            });
+        };
+        if delegation.threshold == 0 || delegation.key_ids.is_empty() {
+            return Err(HubOpsError::Parse {
+                detail: format!(
+                    "invalid target_delegations entry for class '{}'",
+                    manifest.class.as_str()
+                ),
+            });
+        }
+        if manifest.is_blind_holdout {
+            return Err(HubOpsError::Parse {
+                detail: format!(
+                    "manifest '{}' sets is_blind_holdout=true (forbidden on public Hub)",
+                    manifest.id
+                ),
+            });
+        }
+        if !is_allowed_hub_spdx(&manifest.license_spdx, manifest.class) {
+            return Err(HubOpsError::Parse {
+                detail: format!(
+                    "manifest '{}' uses disallowed SPDX license '{}'",
+                    manifest.id, manifest.license_spdx
+                ),
+            });
+        }
+        if !is_valid_sha256_lower(&manifest.sha256) {
+            return Err(HubOpsError::Parse {
+                detail: format!("manifest '{}' has invalid sha256 digest", manifest.id),
+            });
+        }
+        if manifest.byte_size == 0 {
+            return Err(HubOpsError::Parse {
+                detail: format!("manifest '{}' has zero byte_size", manifest.id),
+            });
+        }
+        if manifest.mirrors.is_empty() {
+            return Err(HubOpsError::Parse {
+                detail: format!(
+                    "manifest '{}' must declare at least one mirror",
+                    manifest.id
+                ),
+            });
+        }
+        for mirror in &manifest.mirrors {
+            if !mirror.url.starts_with("https://")
+                || mirror
+                    .url
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Err(HubOpsError::Parse {
+                    detail: format!(
+                        "manifest '{}' has non-HTTPS or malformed mirror URL '{}'",
+                        manifest.id, mirror.url
+                    ),
+                });
+            }
+        }
+        if let Some(ext) = local_artifact_ext(manifest.class) {
+            let art_path = artifacts_dir.join(format!("{}{ext}", manifest.id));
+            let art_meta = check_no_symlink(&art_path)?;
+            if !art_meta.file_type().is_file() {
+                return Err(HubOpsError::Parse {
+                    detail: format!(
+                        "artifact '{}' must be a regular non-symlink file",
+                        art_path.display()
+                    ),
+                });
+            }
+            if art_meta.len() != manifest.byte_size {
+                return Err(HubOpsError::Parse {
+                    detail: format!(
+                        "size mismatch for '{}': got {} bytes, want {} bytes",
+                        art_path.display(),
+                        art_meta.len(),
+                        manifest.byte_size
+                    ),
+                });
+            }
+            let got_sha = stream_file_sha256_hex(&art_path)?;
+            if got_sha != manifest.sha256 {
+                return Err(HubOpsError::Parse {
+                    detail: format!(
+                        "sha256 mismatch for '{}': got {got_sha}, want {}",
+                        art_path.display(),
+                        manifest.sha256
+                    ),
+                });
+            }
+        }
+        classes.insert(manifest.class.as_str().to_owned());
+    }
+
+    for listing in &spec.listings {
+        if !seen_ids.contains(&listing.id) {
+            return Err(HubOpsError::Parse {
+                detail: format!("listing '{}' references missing manifest id", listing.id),
+            });
+        }
+    }
+
+    Ok(CatalogCheckReport {
+        catalog_path: catalog_path.display().to_string(),
+        tap_id: spec.tap_id,
+        manifests_checked: spec.manifests.len(),
+        listings_checked: spec.listings.len(),
+        classes,
+    })
 }

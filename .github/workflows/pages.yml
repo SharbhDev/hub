@@ -182,7 +182,7 @@ jobs:
           rm -rf "$KEYS_DIR" "$DIST_DIR"
           mkdir -p "$KEYS_DIR"
           chmod 700 "$KEYS_DIR"
-          for key_id in root-1 themes-1 skills-1 policies-1; do
+          for key_id in root-1 themes-1 skills-1 policies-1 evals-1; do
             ./target/release/srx-hub keygen --keys-dir "$KEYS_DIR" --key-id "$key_id"
           done
           for entry in \
@@ -198,6 +198,7 @@ jobs:
           $entry
           EOF
             out="${DIST_DIR}/${proj}"
+            ./target/release/srx-hub catalog-check --catalog "$cat_file" --artifacts-dir _catalog
             ./target/release/srx-hub publish --catalog "$cat_file" --keys-dir "$KEYS_DIR" --brand "$brand" --mode "$mode" --out "$out" --now-utc 1800000000
             ./target/release/srx-hub verify --snapshot "${out}/snapshot.json" --root "${out}/root.json" --shards-dir "${out}/shards"
             if find "$out" -type f \( -name "*.js" -o -name "*.wasm" \) | grep -q .; then

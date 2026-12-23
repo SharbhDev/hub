@@ -8,7 +8,7 @@ use hub::dsse::TufRoleDelegation;
 use hub::marketplace::{CatalogListingMeta, HubBrand, SiteMode, build_marketplace_shards_for_site};
 use hub::ops::{
     generate_signing_key_file, pack_signing_keys_json, presign_from_env,
-    publish_catalog_from_files_with_options,
+    publish_catalog_from_files_with_options, verify_catalog_artifacts,
 };
 use hub::publish::emit_static_site_dir;
 use hub::tuf::{
@@ -47,6 +47,7 @@ fn print_help() {
     );
     println!("  srx-hub keygen --keys-dir <dir> --key-id <id> [--force]");
     println!("  srx-hub pack-keys --keys-dir <dir> --out <path> [--key-id <id>...] [--force]");
+    println!("  srx-hub catalog-check --catalog <path> [--artifacts-dir <dir>]");
     println!("  srx-hub webseed-hash --file <path> [--piece-length <bytes>] [--url <https-url>]");
     println!(
         "  srx-hub demo-publish --out <dir> [--brand <sharbh|shulni|prangri>] [--mode <hub|market|app>]"
@@ -415,6 +416,57 @@ fn main() -> ExitCode {
                         "packed {} signing key(s) into {} (0600): {summary}",
                         pubkeys.len(),
                         out.display()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "catalog-check" => {
+            let mut catalog: Option<PathBuf> = None;
+            let mut artifacts_dir: Option<PathBuf> = None;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--catalog" => {
+                        let Some(raw) = args.next() else {
+                            eprintln!("error: --catalog requires a file path");
+                            return ExitCode::FAILURE;
+                        };
+                        catalog = Some(PathBuf::from(raw));
+                    }
+                    "--artifacts-dir" => {
+                        let Some(raw) = args.next() else {
+                            eprintln!("error: --artifacts-dir requires a directory path");
+                            return ExitCode::FAILURE;
+                        };
+                        artifacts_dir = Some(PathBuf::from(raw));
+                    }
+                    other => {
+                        eprintln!("error: unknown flag '{other}'");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            let Some(cat_path) = catalog else {
+                eprintln!("error: --catalog is required");
+                return ExitCode::FAILURE;
+            };
+            let dir = artifacts_dir.unwrap_or_else(|| {
+                cat_path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("."))
+            });
+            match verify_catalog_artifacts(&cat_path, &dir) {
+                Ok(report) => {
+                    let classes = report.classes.into_iter().collect::<Vec<_>>().join(",");
+                    println!(
+                        "catalog verified: tap={} manifests={} listings={} classes={classes}",
+                        report.tap_id, report.manifests_checked, report.listings_checked
                     );
                     ExitCode::SUCCESS
                 }

@@ -39,10 +39,16 @@ Generate a `0600` CSPRNG Ed25519 signing seed inside `./keys` without printing t
 srx-hub keygen --keys-dir ./keys --key-id root-1
 ```
 
-Pack the four Trinity catalog seeds (`root-1`, `themes-1`, `skills-1`, `policies-1`) into one `0600` `SRX_HUB_KEYS_JSON` file without printing secrets:
+Pack the five Trinity catalog seeds (`root-1`, `themes-1`, `skills-1`, `policies-1`, `evals-1`) into one `0600` `SRX_HUB_KEYS_JSON` file without printing secrets:
 
 ```text
 srx-hub pack-keys --keys-dir ./keys --out ./srx-hub-keys.json
+```
+
+Audit a catalog file and verify every local artifact digest, byte size, SPDX license, and mirror URL:
+
+```text
+srx-hub catalog-check --catalog ./catalog.json --artifacts-dir .
 ```
 
 Publish a signed static `< 2 MiB` catalog (`root.json`, `snapshot.json`, `index.json`, `index.html`, `style.css`, and `_headers` with `0 B JS`):

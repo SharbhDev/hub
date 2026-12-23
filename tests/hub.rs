@@ -1253,7 +1253,7 @@ fn cli_pack_keys_writes_0600_json_hides_secrets_and_enforces_guards() {
     let packed_path = base.join("out").join("srx-hub-keys.json");
     let bin = env!("CARGO_BIN_EXE_srx-hub");
 
-    let key_ids = ["root-1", "themes-1", "skills-1", "policies-1"];
+    let key_ids = ["root-1", "themes-1", "skills-1", "policies-1", "evals-1"];
     let mut pubkeys = std::collections::BTreeMap::new();
     let mut seeds = std::collections::BTreeMap::new();
     for key_id in key_ids {
@@ -1297,7 +1297,7 @@ fn cli_pack_keys_writes_0600_json_hides_secrets_and_enforces_guards() {
     );
     let stdout = String::from_utf8_lossy(&pack_out.stdout);
     let stderr = String::from_utf8_lossy(&pack_out.stderr);
-    assert!(stdout.contains("packed 4 signing key(s)"));
+    assert!(stdout.contains("packed 5 signing key(s)"));
     for (key_id, pk) in &pubkeys {
         assert!(stdout.contains(&format!("{key_id}={pk}")));
     }
@@ -1321,7 +1321,7 @@ fn cli_pack_keys_writes_0600_json_hides_secrets_and_enforces_guards() {
         std::fs::read_to_string(&packed_path).unwrap_or_else(|e| panic!("read packed: {e}"));
     let parsed: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(&packed_raw).unwrap_or_else(|e| panic!("parse packed JSON: {e}"));
-    assert_eq!(parsed.len(), 4);
+    assert_eq!(parsed.len(), 5);
     for (key_id, seed) in &seeds {
         assert_eq!(
             parsed.get(key_id).and_then(|v| v.as_str()),
@@ -1367,6 +1367,163 @@ fn cli_pack_keys_writes_0600_json_hides_secrets_and_enforces_guards() {
             .unwrap_or_else(|e| panic!("pack-keys bad-mode: {e}"));
         assert!(!bad_mode.status.success());
     }
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn cli_catalog_check_verifies_digests_and_rejects_tamper_and_holdouts() {
+    use sha2::{Digest, Sha256};
+
+    let hex32 = |bytes: &[u8]| -> String {
+        let d: [u8; 32] = Sha256::digest(bytes).into();
+        d.iter().map(|b| format!("{b:02x}")).collect()
+    };
+
+    let base = std::env::temp_dir().join(format!("srx-hub-catalog-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("themes")).unwrap_or_else(|e| panic!("mkdir themes: {e}"));
+    std::fs::create_dir_all(base.join("evals-smoke"))
+        .unwrap_or_else(|e| panic!("mkdir evals: {e}"));
+
+    let theme_bytes = b"[themes.demo]\npolarity = \"dark\"\n";
+    let eval_bytes = br#"{"suite":"smoke","cases":[{"id":"c1","assert":"ok"}]}"#;
+    let theme_path = base.join("themes").join("demo.toml");
+    let eval_path = base.join("evals-smoke").join("demo.json");
+    std::fs::write(&theme_path, theme_bytes).unwrap_or_else(|e| panic!("write theme: {e}"));
+    std::fs::write(&eval_path, eval_bytes).unwrap_or_else(|e| panic!("write eval: {e}"));
+
+    let build_catalog = |holdout: bool, extra_listing: bool| {
+        let mut listings = vec![
+            serde_json::json!({"id":"themes/demo","summary":"Demo theme.","status":"active"}),
+            serde_json::json!({"id":"evals-smoke/demo","summary":"Public smoke.","status":"active"}),
+        ];
+        if extra_listing {
+            listings.push(
+                serde_json::json!({"id":"themes/missing","summary":"Dangling.","status":"active"}),
+            );
+        }
+        serde_json::json!({
+            "root_version": 1,
+            "snapshot_version": 1,
+            "timestamp_version": 1,
+            "revocation_epoch": 1,
+            "expires_utc_secs": 2000000000,
+            "root_threshold": 1,
+            "root_key_ids": ["root-1"],
+            "target_delegations": {
+                "theme": {"threshold": 1, "key_ids": ["themes-1"]},
+                "eval_smoke_suite": {"threshold": 1, "key_ids": ["evals-1"]}
+            },
+            "tap_id": "hub",
+            "listings": listings,
+            "manifests": [
+                {
+                    "schema_version": 1,
+                    "id": "themes/demo",
+                    "class": "theme",
+                    "version": "0.0.1",
+                    "license_spdx": "Apache-2.0",
+                    "sha256": hex32(theme_bytes),
+                    "byte_size": theme_bytes.len(),
+                    "chunk_size": 0,
+                    "chunk_sha256s": [],
+                    "mirrors": [{"url":"https://hub.sharbh.dev/objects/themes/demo.toml","commit_oid":null,"provider":"r2"}],
+                    "canonical_chat_template": null,
+                    "is_blind_holdout": false
+                },
+                {
+                    "schema_version": 1,
+                    "id": "evals-smoke/demo",
+                    "class": "eval_smoke_suite",
+                    "version": "0.0.1",
+                    "license_spdx": "Apache-2.0",
+                    "sha256": hex32(eval_bytes),
+                    "byte_size": eval_bytes.len(),
+                    "chunk_size": 0,
+                    "chunk_sha256s": [],
+                    "mirrors": [{"url":"https://hub.sharbh.dev/objects/evals-smoke/demo.json","commit_oid":null,"provider":"r2"}],
+                    "canonical_chat_template": null,
+                    "is_blind_holdout": holdout
+                }
+            ]
+        })
+    };
+
+    let cat_path = base.join("catalog.json");
+    let bin = env!("CARGO_BIN_EXE_srx-hub");
+
+    // 1. Valid catalog passes.
+    std::fs::write(
+        &cat_path,
+        serde_json::to_vec_pretty(&build_catalog(false, false))
+            .unwrap_or_else(|e| panic!("encode: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("write cat: {e}"));
+    let ok = std::process::Command::new(bin)
+        .args(["catalog-check", "--catalog"])
+        .arg(&cat_path)
+        .args(["--artifacts-dir"])
+        .arg(&base)
+        .output()
+        .unwrap_or_else(|e| panic!("run ok: {e}"));
+    assert!(
+        ok.status.success(),
+        "catalog-check ok failed: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ok.stdout).contains("manifests=2 listings=2"));
+
+    // 2. Blind holdout rejected.
+    std::fs::write(
+        &cat_path,
+        serde_json::to_vec_pretty(&build_catalog(true, false))
+            .unwrap_or_else(|e| panic!("encode holdout: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("write holdout: {e}"));
+    let holdout = std::process::Command::new(bin)
+        .args(["catalog-check", "--catalog"])
+        .arg(&cat_path)
+        .args(["--artifacts-dir"])
+        .arg(&base)
+        .output()
+        .unwrap_or_else(|e| panic!("run holdout: {e}"));
+    assert!(!holdout.status.success());
+
+    // 3. Dangling listing rejected.
+    std::fs::write(
+        &cat_path,
+        serde_json::to_vec_pretty(&build_catalog(false, true))
+            .unwrap_or_else(|e| panic!("encode dangling: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("write dangling: {e}"));
+    let dangling = std::process::Command::new(bin)
+        .args(["catalog-check", "--catalog"])
+        .arg(&cat_path)
+        .args(["--artifacts-dir"])
+        .arg(&base)
+        .output()
+        .unwrap_or_else(|e| panic!("run dangling: {e}"));
+    assert!(!dangling.status.success());
+
+    // 4. 1-byte tamper rejected.
+    std::fs::write(
+        &cat_path,
+        serde_json::to_vec_pretty(&build_catalog(false, false))
+            .unwrap_or_else(|e| panic!("encode valid2: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("write valid2: {e}"));
+    let mut tampered = eval_bytes.to_vec();
+    tampered.push(b' ');
+    std::fs::write(&eval_path, tampered).unwrap_or_else(|e| panic!("tamper eval: {e}"));
+    let bad = std::process::Command::new(bin)
+        .args(["catalog-check", "--catalog"])
+        .arg(&cat_path)
+        .args(["--artifacts-dir"])
+        .arg(&base)
+        .output()
+        .unwrap_or_else(|e| panic!("run bad: {e}"));
+    assert!(!bad.status.success());
 
     let _ = std::fs::remove_dir_all(&base);
 }
