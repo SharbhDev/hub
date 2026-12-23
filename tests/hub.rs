@@ -414,3 +414,146 @@ fn ops_publish_static_html_escaping_and_env_only_presign() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_publish_verify_and_presign_end_to_end() {
+    let dir = std::env::temp_dir().join(format!("srx_hub_cli_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let keys_dir = dir.join("keys");
+    let out_dir = dir.join("dist");
+    std::fs::create_dir_all(&keys_dir).unwrap_or_else(|e| panic!("mkdir keys: {e}"));
+
+    let root_key_path = keys_dir.join("root-cli.key");
+    let theme_key_path = keys_dir.join("theme-cli.key");
+    std::fs::write(&root_key_path, format!("{}\n", "0a".repeat(32)))
+        .unwrap_or_else(|e| panic!("write root key: {e}"));
+    std::fs::write(&theme_key_path, format!("{}\n", "0b".repeat(32)))
+        .unwrap_or_else(|e| panic!("write theme key: {e}"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&root_key_path, std::fs::Permissions::from_mode(0o600))
+            .unwrap_or_else(|e| panic!("chmod 600: {e}"));
+        std::fs::set_permissions(&theme_key_path, std::fs::Permissions::from_mode(0o600))
+            .unwrap_or_else(|e| panic!("chmod 600: {e}"));
+    }
+
+    let mut target_delegations = BTreeMap::new();
+    target_delegations.insert(
+        HubArtifactClass::Theme,
+        TufRoleDelegation {
+            threshold: 1,
+            key_ids: vec!["theme-cli".to_owned()],
+        },
+    );
+    let spec = CatalogPublishSpec {
+        root_version: 1,
+        snapshot_version: 1,
+        timestamp_version: 1,
+        revocation_epoch: 1,
+        expires_utc_secs: 2_000_000_000,
+        root_threshold: 1,
+        root_key_ids: vec!["root-cli".to_owned()],
+        target_delegations,
+        revoked_key_ids: vec![],
+        revoked_manifest_sha256s: vec![],
+        manifests: vec![HubManifest {
+            schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
+            id: "themes/cli-demo".to_owned(),
+            class: HubArtifactClass::Theme,
+            version: "1.0.0".to_owned(),
+            license_spdx: "MIT".to_owned(),
+            sha256: sha256_hex_lower(b"cli-theme"),
+            byte_size: 256,
+            chunk_size: 0,
+            chunk_sha256s: vec![],
+            mirrors: vec![MirrorLocator {
+                url: "https://hub.sharbh.dev/objects/themes/cli-demo.toml".to_owned(),
+                commit_oid: None,
+                provider: "r2".to_owned(),
+            }],
+            canonical_chat_template: None,
+            is_blind_holdout: false,
+            wasi_capability_proof: None,
+        }],
+    };
+    let catalog_path = dir.join("catalog.json");
+    std::fs::write(
+        &catalog_path,
+        serde_json::to_vec_pretty(&spec).unwrap_or_default(),
+    )
+    .unwrap_or_else(|e| panic!("write catalog: {e}"));
+
+    let bin = env!("CARGO_BIN_EXE_srx-hub");
+
+    let pub_out = std::process::Command::new(bin)
+        .args(["publish", "--catalog"])
+        .arg(&catalog_path)
+        .arg("--keys-dir")
+        .arg(&keys_dir)
+        .arg("--out")
+        .arg(&out_dir)
+        .args(["--now-utc", "1800000000"])
+        .output()
+        .unwrap_or_else(|e| panic!("run publish: {e}"));
+    assert!(
+        pub_out.status.success(),
+        "publish failed: {}",
+        String::from_utf8_lossy(&pub_out.stderr)
+    );
+    for f in [
+        "root.json",
+        "snapshot.json",
+        "index.json",
+        "index.html",
+        "style.css",
+        "_headers",
+    ] {
+        assert!(out_dir.join(f).is_file(), "missing emitted file {f}");
+    }
+
+    let ver_out = std::process::Command::new(bin)
+        .args(["verify", "--snapshot"])
+        .arg(out_dir.join("snapshot.json"))
+        .arg("--root")
+        .arg(out_dir.join("root.json"))
+        .args(["--now-utc", "1800000001"])
+        .output()
+        .unwrap_or_else(|e| panic!("run verify: {e}"));
+    assert!(
+        ver_out.status.success(),
+        "verify failed: {}",
+        String::from_utf8_lossy(&ver_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ver_out.stdout).contains("hub snapshot verified:"));
+
+    let pre_out = std::process::Command::new(bin)
+        .args([
+            "presign",
+            "--host",
+            "bucket.r2.cloudflarestorage.com",
+            "--path",
+            "/weights/qwen.gguf",
+            "--region",
+            "auto",
+            "--amz-date",
+            "20261223T120000Z",
+            "--expires",
+            "900",
+        ])
+        .env(R2_ACCESS_KEY_ENV, "AKIA_CLI_TEST")
+        .env(R2_SECRET_KEY_ENV, "SECRET_CLI_TEST")
+        .output()
+        .unwrap_or_else(|e| panic!("run presign: {e}"));
+    assert!(
+        pre_out.status.success(),
+        "presign failed: {}",
+        String::from_utf8_lossy(&pre_out.stderr)
+    );
+    let url = String::from_utf8_lossy(&pre_out.stdout);
+    let url = url.trim();
+    assert!(url.starts_with("https://bucket.r2.cloudflarestorage.com/weights/qwen.gguf?"));
+    assert!(url.contains("X-Amz-Signature="));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
