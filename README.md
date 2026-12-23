@@ -26,6 +26,12 @@ Workflow [.github/workflows/pages.yml](.github/workflows/pages.yml) builds `./di
 
 ## Quick Start
 
+Generate a `0600` CSPRNG Ed25519 signing seed inside `./keys` without printing the secret:
+
+```text
+srx-hub keygen --keys-dir ./keys --key-id root-1
+```
+
 Publish a signed static `< 2 MiB` catalog (`root.json`, `snapshot.json`, `index.json`, `index.html`, `style.css`, and `_headers` with `0 B JS`):
 
 ```text

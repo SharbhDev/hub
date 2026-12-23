@@ -557,3 +557,128 @@ fn cli_publish_verify_and_presign_end_to_end() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_keygen_writes_0600_key_and_publishes_verifiable_catalog() {
+    let dir = std::env::temp_dir().join(format!("srx_hub_keygen_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let keys_dir = dir.join("keys");
+    let out_dir = dir.join("dist");
+    let bin = env!("CARGO_BIN_EXE_srx-hub");
+
+    for kid in ["root-gen", "theme-gen"] {
+        let out = std::process::Command::new(bin)
+            .args(["keygen", "--keys-dir"])
+            .arg(&keys_dir)
+            .args(["--key-id", kid])
+            .output()
+            .unwrap_or_else(|e| panic!("run keygen {kid}: {e}"));
+        assert!(
+            out.status.success(),
+            "keygen {kid} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let key_path = keys_dir.join(format!("{kid}.key"));
+        let seed = std::fs::read_to_string(&key_path).unwrap_or_else(|e| panic!("read seed: {e}"));
+        assert_eq!(seed.trim().len(), 64);
+        assert!(!String::from_utf8_lossy(&out.stdout).contains(seed.trim()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&key_path)
+                .unwrap_or_else(|e| panic!("meta: {e}"))
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    // Overwrite without --force must fail.
+    let dup = std::process::Command::new(bin)
+        .args(["keygen", "--keys-dir"])
+        .arg(&keys_dir)
+        .args(["--key-id", "root-gen"])
+        .output()
+        .unwrap_or_else(|e| panic!("run dup keygen: {e}"));
+    assert!(!dup.status.success());
+
+    let mut target_delegations = BTreeMap::new();
+    target_delegations.insert(
+        HubArtifactClass::Theme,
+        TufRoleDelegation {
+            threshold: 1,
+            key_ids: vec!["theme-gen".to_owned()],
+        },
+    );
+    let spec = CatalogPublishSpec {
+        root_version: 1,
+        snapshot_version: 1,
+        timestamp_version: 1,
+        revocation_epoch: 1,
+        expires_utc_secs: 2_000_000_000,
+        root_threshold: 1,
+        root_key_ids: vec!["root-gen".to_owned()],
+        target_delegations,
+        revoked_key_ids: vec![],
+        revoked_manifest_sha256s: vec![],
+        manifests: vec![HubManifest {
+            schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
+            id: "themes/keygen-demo".to_owned(),
+            class: HubArtifactClass::Theme,
+            version: "1.0.0".to_owned(),
+            license_spdx: "MIT".to_owned(),
+            sha256: sha256_hex_lower(b"keygen-theme"),
+            byte_size: 256,
+            chunk_size: 0,
+            chunk_sha256s: vec![],
+            mirrors: vec![MirrorLocator {
+                url: "https://hub.sharbh.dev/objects/themes/keygen-demo.toml".to_owned(),
+                commit_oid: None,
+                provider: "r2".to_owned(),
+            }],
+            canonical_chat_template: None,
+            is_blind_holdout: false,
+            wasi_capability_proof: None,
+        }],
+    };
+    let catalog_path = dir.join("catalog.json");
+    std::fs::write(
+        &catalog_path,
+        serde_json::to_vec_pretty(&spec).unwrap_or_default(),
+    )
+    .unwrap_or_else(|e| panic!("write catalog: {e}"));
+
+    let pub_out = std::process::Command::new(bin)
+        .args(["publish", "--catalog"])
+        .arg(&catalog_path)
+        .arg("--keys-dir")
+        .arg(&keys_dir)
+        .arg("--out")
+        .arg(&out_dir)
+        .args(["--now-utc", "1800000000"])
+        .output()
+        .unwrap_or_else(|e| panic!("run publish: {e}"));
+    assert!(
+        pub_out.status.success(),
+        "publish failed: {}",
+        String::from_utf8_lossy(&pub_out.stderr)
+    );
+
+    let ver_out = std::process::Command::new(bin)
+        .args(["verify", "--snapshot"])
+        .arg(out_dir.join("snapshot.json"))
+        .arg("--root")
+        .arg(out_dir.join("root.json"))
+        .args(["--now-utc", "1800000001"])
+        .output()
+        .unwrap_or_else(|e| panic!("run verify: {e}"));
+    assert!(
+        ver_out.status.success(),
+        "verify failed: {}",
+        String::from_utf8_lossy(&ver_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ver_out.stdout).contains("hub snapshot verified:"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

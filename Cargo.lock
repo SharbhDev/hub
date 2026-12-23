@@ -161,6 +161,7 @@ name = "hub"
 version = "0.0.1"
 dependencies = [
  "ed25519-dalek",
+ "getrandom",
  "hmac",
  "serde",
  "serde_json",

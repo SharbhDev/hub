@@ -5,7 +5,7 @@
 
 use ed25519_dalek::SigningKey;
 use hub::dsse::TufRoleDelegation;
-use hub::ops::{presign_from_env, publish_catalog_from_files};
+use hub::ops::{generate_signing_key_file, presign_from_env, publish_catalog_from_files};
 use hub::publish::emit_static_hub_dir;
 use hub::tuf::{
     HUB_MAX_SNAPSHOT_BYTES, HUB_SNAPSHOT_SCHEMA_VERSION, HubArtifactClass, HubManifest,
@@ -36,6 +36,7 @@ fn print_help() {
     println!(
         "  srx-hub presign --host <host> --path </bucket/key> [--region auto] --amz-date <YYYYMMDDTHHMMSSZ> [--expires <secs>]"
     );
+    println!("  srx-hub keygen --keys-dir <dir> --key-id <id> [--force]");
     println!("  srx-hub demo-publish --out <dir>");
 }
 
@@ -202,6 +203,39 @@ fn main() -> ExitCode {
             match presign_from_env(&h, &p, &region, &d, expires_secs, |k| std::env::var(k).ok()) {
                 Ok(url) => {
                     println!("{url}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "keygen" => {
+            let mut keys_dir: Option<PathBuf> = None;
+            let mut key_id: Option<String> = None;
+            let mut force = false;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--keys-dir" => keys_dir = args.next().map(PathBuf::from),
+                    "--key-id" => key_id = args.next(),
+                    "--force" => force = true,
+                    other => {
+                        eprintln!("error: unknown flag '{other}'");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            let (Some(kdir), Some(kid)) = (keys_dir, key_id) else {
+                eprintln!("error: --keys-dir and --key-id are required");
+                return ExitCode::FAILURE;
+            };
+            match generate_signing_key_file(&kdir, &kid, force) {
+                Ok((path, pubkey)) => {
+                    println!(
+                        "generated hub signing key {kid} at {} pubkey={pubkey}",
+                        path.display()
+                    );
                     ExitCode::SUCCESS
                 }
                 Err(e) => {

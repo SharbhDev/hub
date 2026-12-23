@@ -11,8 +11,9 @@ use crate::tuf::{
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::Path;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -47,6 +48,10 @@ pub enum HubOpsError {
     MissingEnvVar { name: &'static str },
     #[error("environment variable '{name}' must not be empty")]
     EmptyEnvVar { name: &'static str },
+    #[error("signing key file '{path}' already exists; pass --force to overwrite")]
+    KeyFileExists { path: String },
+    #[error("CSPRNG entropy error: {detail}")]
+    EntropyFailed { detail: String },
 }
 
 /// Declarative JSON input for `srx-hub publish`. Contains zero private keys.
@@ -91,11 +96,109 @@ fn hex_nibble(b: u8) -> Option<u8> {
 }
 
 fn key_hex(sk: &SigningKey) -> String {
-    sk.verifying_key()
-        .to_bytes()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    encode_hex_lower(&sk.verifying_key().to_bytes())
+}
+
+fn encode_hex_lower(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Generates a CSPRNG Ed25519 seed file (`0600` on Unix) inside `keys_dir` and returns `(path, pubkey_hex)`.
+pub fn generate_signing_key_file(
+    keys_dir: &Path,
+    key_id: &str,
+    force: bool,
+) -> Result<(PathBuf, String), HubOpsError> {
+    validate_key_id(key_id)?;
+    if let Ok(meta) = fs::symlink_metadata(keys_dir) {
+        if meta.file_type().is_symlink() {
+            return Err(HubOpsError::SymlinkRejected {
+                path: keys_dir.display().to_string(),
+            });
+        }
+    } else {
+        fs::create_dir_all(keys_dir).map_err(|e| HubOpsError::Io {
+            path: keys_dir.display().to_string(),
+            detail: e.to_string(),
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(keys_dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
+                HubOpsError::Io {
+                    path: keys_dir.display().to_string(),
+                    detail: e.to_string(),
+                }
+            })?;
+        }
+    }
+
+    let key_path = keys_dir.join(format!("{key_id}.key"));
+    if let Ok(meta) = fs::symlink_metadata(&key_path) {
+        if meta.file_type().is_symlink() {
+            return Err(HubOpsError::SymlinkRejected {
+                path: key_path.display().to_string(),
+            });
+        }
+        if !force {
+            return Err(HubOpsError::KeyFileExists {
+                path: key_path.display().to_string(),
+            });
+        }
+    }
+
+    let mut seed = Zeroizing::new([0u8; 32]);
+    getrandom::getrandom(&mut *seed).map_err(|e| HubOpsError::EntropyFailed {
+        detail: e.to_string(),
+    })?;
+    let mut hex_line = Zeroizing::new(encode_hex_lower(&*seed));
+    hex_line.push('\n');
+
+    let mut opts = OpenOptions::new();
+    opts.write(true);
+    if force {
+        opts.create(true).truncate(true);
+    } else {
+        opts.create_new(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&key_path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            HubOpsError::KeyFileExists {
+                path: key_path.display().to_string(),
+            }
+        } else {
+            HubOpsError::Io {
+                path: key_path.display().to_string(),
+                detail: e.to_string(),
+            }
+        }
+    })?;
+    #[cfg(unix)]
+    if force {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|e| HubOpsError::Io {
+                path: key_path.display().to_string(),
+                detail: e.to_string(),
+            })?;
+    }
+    file.write_all(hex_line.as_bytes())
+        .map_err(|e| HubOpsError::Io {
+            path: key_path.display().to_string(),
+            detail: e.to_string(),
+        })?;
+    file.sync_all().map_err(|e| HubOpsError::Io {
+        path: key_path.display().to_string(),
+        detail: e.to_string(),
+    })?;
+
+    let sk = SigningKey::from_bytes(&seed);
+    Ok((key_path, key_hex(&sk)))
 }
 
 /// Loads a restricted (`0600` on Unix) 64-character hex Ed25519 signing seed from disk.
