@@ -7,7 +7,8 @@
 
 ## Purpose
 
-Place the production `catalog.json` specification here to enable signed builds in `.github/workflows/pages.yml`.
+Canonical source artifacts and `catalog.json` live in [SharbhDev/catalog](https://github.com/SharbhDev/catalog).
+Copy or sync `catalog.json` from that repository here to enable signed builds in `.github/workflows/pages.yml`.
 Do not commit private Ed25519 signing keys to Git.
 
 ## Required GitHub Secrets and Variables
