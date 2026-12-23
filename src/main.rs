@@ -16,6 +16,7 @@ use hub::tuf::{
     build_signed_hub_snapshot_with_shards, sha256_hex_lower, validate_display_shard,
     verify_static_hub_snapshot,
 };
+use hub::webseed::{BEP52_BLOCK_BYTES, hash_file_bep52};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -40,6 +41,7 @@ fn print_help() {
         "  srx-hub presign --host <host> --path </bucket/key> [--region auto] --amz-date <YYYYMMDDTHHMMSSZ> [--expires <secs>]"
     );
     println!("  srx-hub keygen --keys-dir <dir> --key-id <id> [--force]");
+    println!("  srx-hub webseed-hash --file <path> [--piece-length <bytes>] [--url <https-url>]");
     println!("  srx-hub demo-publish --out <dir>");
 }
 
@@ -310,6 +312,66 @@ fn main() -> ExitCode {
                     );
                     ExitCode::SUCCESS
                 }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "webseed-hash" => {
+            let mut file: Option<PathBuf> = None;
+            let mut piece_length: u32 = BEP52_BLOCK_BYTES;
+            let mut url: Option<String> = None;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--file" => {
+                        let Some(raw) = args.next() else {
+                            eprintln!("error: --file requires a path");
+                            return ExitCode::FAILURE;
+                        };
+                        file = Some(PathBuf::from(raw));
+                    }
+                    "--piece-length" => {
+                        let Some(raw) = args.next() else {
+                            eprintln!("error: --piece-length requires an integer");
+                            return ExitCode::FAILURE;
+                        };
+                        match raw.parse::<u32>() {
+                            Ok(v) => piece_length = v,
+                            Err(_) => {
+                                eprintln!("error: invalid --piece-length value '{raw}'");
+                                return ExitCode::FAILURE;
+                            }
+                        }
+                    }
+                    "--url" => {
+                        let Some(raw) = args.next() else {
+                            eprintln!("error: --url requires an https:// URL");
+                            return ExitCode::FAILURE;
+                        };
+                        url = Some(raw);
+                    }
+                    other => {
+                        eprintln!("error: unknown flag '{other}'");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            let Some(file_path) = file else {
+                eprintln!("error: --file is required");
+                return ExitCode::FAILURE;
+            };
+            match hash_file_bep52(&file_path, piece_length, url.as_deref()) {
+                Ok(manifest) => match serde_json::to_string_pretty(&manifest) {
+                    Ok(json) => {
+                        println!("{json}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("error: serialize manifest JSON: {e}");
+                        ExitCode::FAILURE
+                    }
+                },
                 Err(e) => {
                     eprintln!("error: {e}");
                     ExitCode::FAILURE

@@ -925,3 +925,141 @@ fn cli_verify_shards_dir_accepts_valid_and_rejects_tampered_shard() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn webseed_hash_streams_bep52_merkle_and_enforces_guards() {
+    use sha2::{Digest, Sha256};
+
+    let hex32 = |d: &[u8; 32]| -> String { d.iter().map(|b| format!("{b:02x}")).collect() };
+    let pair_hash = |a: &[u8; 32], b: &[u8; 32]| -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(a);
+        h.update(b);
+        h.finalize().into()
+    };
+
+    let dir = std::env::temp_dir().join(format!("srx-hub-webseed-hash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+    let p0 = vec![0x11u8; 16 * 1024];
+    let p1 = vec![0x22u8; 16 * 1024];
+    let p2 = vec![0x33u8; 128];
+    let mut full = Vec::with_capacity(32_896);
+    full.extend_from_slice(&p0);
+    full.extend_from_slice(&p1);
+    full.extend_from_slice(&p2);
+    let data_path = dir.join("demo.bin");
+    std::fs::write(&data_path, &full).unwrap_or_else(|e| panic!("write data: {e}"));
+
+    let h0: [u8; 32] = Sha256::digest(&p0).into();
+    let h1: [u8; 32] = Sha256::digest(&p1).into();
+    let h2: [u8; 32] = Sha256::digest(&p2).into();
+    let expected_root = pair_hash(&pair_hash(&h0, &h1), &pair_hash(&h2, &[0u8; 32]));
+    let expected_sha = hex32(&Sha256::digest(&full).into());
+
+    let bin = env!("CARGO_BIN_EXE_srx-hub");
+    let ok = std::process::Command::new(bin)
+        .args(["webseed-hash", "--file"])
+        .arg(&data_path)
+        .args([
+            "--piece-length",
+            "16384",
+            "--url",
+            "https://hub.sharbh.dev/webseed/demo.bin",
+        ])
+        .output()
+        .unwrap_or_else(|e| panic!("run webseed-hash: {e}"));
+    assert!(
+        ok.status.success(),
+        "webseed-hash failed: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let val: serde_json::Value =
+        serde_json::from_slice(&ok.stdout).unwrap_or_else(|e| panic!("parse json: {e}"));
+    assert_eq!(val.get("bytes").and_then(|v| v.as_u64()), Some(32_896));
+    assert_eq!(
+        val.get("piece_length").and_then(|v| v.as_u64()),
+        Some(16_384)
+    );
+    let hashes = val
+        .get("piece_hashes")
+        .and_then(|v| v.as_array())
+        .unwrap_or_else(|| panic!("missing piece_hashes"));
+    assert_eq!(hashes.len(), 3);
+    assert_eq!(hashes[0].as_str(), Some(hex32(&h0).as_str()));
+    assert_eq!(hashes[1].as_str(), Some(hex32(&h1).as_str()));
+    assert_eq!(hashes[2].as_str(), Some(hex32(&h2).as_str()));
+    assert_eq!(
+        val.get("merkle_root").and_then(|v| v.as_str()),
+        Some(hex32(&expected_root).as_str())
+    );
+    assert_eq!(
+        val.get("sha256").and_then(|v| v.as_str()),
+        Some(expected_sha.as_str())
+    );
+    let pull_cmd = val
+        .get("pull_command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    assert!(pull_cmd.contains("srx hub webseed-pull"));
+    assert!(pull_cmd.contains(&hex32(&expected_root)));
+    assert!(pull_cmd.contains(&hex32(&h0)));
+    assert!(pull_cmd.contains(&hex32(&h1)));
+    assert!(pull_cmd.contains(&hex32(&h2)));
+
+    // Empty file rejected.
+    let empty = dir.join("empty.bin");
+    std::fs::write(&empty, b"").unwrap_or_else(|e| panic!("write empty: {e}"));
+    assert!(
+        !std::process::Command::new(bin)
+            .args(["webseed-hash", "--file"])
+            .arg(&empty)
+            .output()
+            .unwrap_or_else(|e| panic!("run empty: {e}"))
+            .status
+            .success()
+    );
+
+    // Non-power-of-two piece length rejected.
+    assert!(
+        !std::process::Command::new(bin)
+            .args(["webseed-hash", "--file"])
+            .arg(&data_path)
+            .args(["--piece-length", "20000"])
+            .output()
+            .unwrap_or_else(|e| panic!("run bad piece_length: {e}"))
+            .status
+            .success()
+    );
+
+    // Insecure http:// URL rejected.
+    assert!(
+        !std::process::Command::new(bin)
+            .args(["webseed-hash", "--file"])
+            .arg(&data_path)
+            .args(["--url", "http://insecure.example/demo.bin"])
+            .output()
+            .unwrap_or_else(|e| panic!("run bad url: {e}"))
+            .status
+            .success()
+    );
+
+    // Unix symlink rejected.
+    #[cfg(unix)]
+    {
+        let link = dir.join("link.bin");
+        std::os::unix::fs::symlink(&data_path, &link).unwrap_or_else(|e| panic!("symlink: {e}"));
+        assert!(
+            !std::process::Command::new(bin)
+                .args(["webseed-hash", "--file"])
+                .arg(&link)
+                .output()
+                .unwrap_or_else(|e| panic!("run symlink: {e}"))
+                .status
+                .success()
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

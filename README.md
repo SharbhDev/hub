@@ -60,6 +60,12 @@ Emit a demo static catalog snapshot with Cloudflare Pages `_headers`:
 srx-hub demo-publish --out ./dist
 ```
 
+Compute `BEP 52` WebSeed piece hashes, Merkle root, linear `SHA-256`, and a copyable `srx hub webseed-pull` command:
+
+```text
+srx-hub webseed-hash --file ./weights.gguf --piece-length 16384 --url https://hub.sharbh.dev/webseed/weights.gguf
+```
+
 Run the verification suite:
 
 ```text
