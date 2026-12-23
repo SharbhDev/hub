@@ -347,7 +347,6 @@ pre code{{background:none;border:0;padding:0}}\n\
 @supports(animation-timeline:scroll()){{@media(prefers-reduced-motion:no-preference){{.read-progress{{animation:progress-fill linear both;animation-timeline:scroll(root block)}}}}}}\n\
 .header-inner,.container,.footer-inner{{max-width:1280px;margin:0 auto;padding-inline:clamp(14px,3.4vw,24px)}}\n\
 .header-inner{{display:flex;align-items:center;justify-content:space-between;gap:.75rem;min-height:64px}}\n\
-@media(min-width:980px){{.header-inner{{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:1rem}}.brand-link{{justify-self:start}}.nav-primary{{display:flex;justify-self:center}}.nav-actions{{justify-self:end}}.mobile-menu-btn{{display:none}}}}\n\
 .brand-link{{display:inline-flex;align-items:center;gap:.58rem;text-decoration:none;color:var(--ink);font-weight:800;letter-spacing:.09em;font-size:.94rem;white-space:nowrap}}\n\
 .status-pill{{display:inline-flex;align-items:center;gap:.32rem;padding:.2rem .58rem;border-radius:var(--pill);font-size:.71rem;font-weight:700;letter-spacing:.02em;border:1px solid var(--bd);color:var(--prose);background:var(--elev);white-space:nowrap}}\n\
 .status-pill--accent{{border-color:var(--bd-hi);color:var(--ac-hi);background:var(--ac-soft)}}\n\
@@ -369,6 +368,7 @@ pre code{{background:none;border:0;padding:0}}\n\
 .nav-icon-btn{{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:var(--r-sm);border:1px solid var(--bd);background:var(--panel);color:var(--prose);text-decoration:none;transition:border-color 140ms ease,color 140ms ease,transform 160ms var(--ease)}}\n\
 .nav-icon-btn:hover{{color:var(--ink);border-color:var(--bd-hi);transform:translateY(-1px)}}\n\
 .mobile-menu-btn{{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 .78rem;border-radius:var(--r-sm);border:1px solid var(--bd);background:var(--panel);color:var(--ink);font:inherit;font-size:.84rem;font-weight:650;cursor:pointer}}\n\
+@media(min-width:980px){{.header-inner{{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:1rem}}.brand-link{{justify-self:start}}.nav-primary{{display:flex;justify-self:center}}.nav-actions{{justify-self:end}}.mobile-menu-btn{{display:none}}}}\n\
 .mobile-nav{{width:min(320px,calc(100vw - 24px));margin:72px 12px auto auto;padding:.95rem;border-radius:var(--r-md);border:1px solid var(--bd-hi);background:var(--elev);box-shadow:var(--sh);color:var(--ink)}}\n\
 .pop-head{{display:flex;align-items:center;justify-content:space-between;margin-bottom:.65rem;padding-bottom:.5rem;border-bottom:1px solid var(--bd)}}\n\
 .pop-close{{border:1px solid var(--bd);background:var(--panel);color:var(--ink);border-radius:var(--r-sm);padding:.25rem .6rem;font:inherit;font-size:.78rem;font-weight:600;cursor:pointer}}\n\
