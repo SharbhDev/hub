@@ -310,6 +310,23 @@ h3{{margin:1.25rem 0 .5rem;font-size:1.02rem}}\n\
 .kpi strong{{font-size:1.28rem;font-weight:800;letter-spacing:-.02em;color:var(--ink)}}\n\
 .kpi span{{font-size:.76rem;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);font-weight:650}}\n\
 .grid-3{{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:.95rem;margin:1rem 0}}\n\
+.facet-bar{{display:flex;flex-wrap:wrap;gap:.55rem;margin:.75rem 0 1.4rem}}\n\
+.facet-chip{{display:inline-flex;align-items:center;gap:.45rem;min-height:38px;padding:0 .85rem;border-radius:var(--pill);border:1px solid color-mix(in srgb,var(--bd) 55%,transparent);background:var(--panel);color:var(--ink);text-decoration:none;font-size:.86rem;font-weight:650;transition:border-color 140ms ease,background-color 140ms ease}}\n\
+.facet-chip:hover{{border-color:var(--bd-hi);background:var(--elev)}}\n\
+.facet-count{{display:inline-flex;align-items:center;justify-content:center;min-width:1.45rem;height:1.35rem;padding:0 .4rem;border-radius:var(--pill);background:var(--ac-soft);color:var(--ac-hi);font-size:.74rem;font-weight:750}}\n\
+.card-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:.95rem;margin:1rem 0 1.75rem}}\n\
+.pkg-card{{display:flex;flex-direction:column;gap:.65rem;padding:1.15rem 1.2rem;border-radius:var(--r-md);border:1px solid color-mix(in srgb,var(--bd) 46%,transparent);background:var(--panel);transition:border-color 140ms ease,transform 150ms var(--ease)}}\n\
+.pkg-card:hover{{border-color:var(--bd-hi);transform:translateY(-1px)}}\n\
+.card-top{{display:flex;flex-wrap:wrap;gap:.35rem;align-items:center}}\n\
+.card-title{{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:.4rem}}\n\
+.card-title a{{color:var(--ink);text-decoration:none;font-weight:750;font-size:.98rem;word-break:break-word}}\n\
+.card-title a:hover{{color:var(--ac-hi);text-decoration:underline}}\n\
+.card-ver{{font-family:var(--mono);font-size:.78rem;color:var(--muted)}}\n\
+.card-desc{{margin:0;color:var(--prose);font-size:.89rem;line-height:1.5;flex:1}}\n\
+.card-cmd{{margin:0;padding:.5rem .65rem;border-radius:var(--r-sm);border:1px solid color-mix(in srgb,var(--bd) 42%,transparent);background:var(--recess);font-size:.77rem;overflow-x:auto}}\n\
+.card-foot{{display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding-top:.6rem;border-top:1px solid color-mix(in srgb,var(--bd) 28%,transparent);font-size:.8rem;color:var(--muted)}}\n\
+.card-foot a{{color:var(--ac-hi);text-decoration:none;font-weight:650;white-space:nowrap}}\n\
+.card-foot a:hover{{text-decoration:underline}}\n\
 .panel{{padding:1.15rem 1.25rem;border-radius:var(--r-md);border:1px solid color-mix(in srgb,var(--bd) 42%,transparent);background:var(--panel)}}\n\
 .panel p{{margin:.4rem 0 0;color:var(--prose);font-size:.92rem}}\n\
 .table-scroll{{overflow-x:auto;border-radius:var(--r-md);border:1px solid color-mix(in srgb,var(--bd) 45%,transparent);background:var(--panel);margin:1rem 0}}\n\

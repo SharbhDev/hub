@@ -49,7 +49,7 @@ jobs:
       - name: Build srx-hub release binary
         run: cargo build --release --locked --bin srx-hub
 
-      - name: Build static Hub and Marketplace snapshots for all 6 Trinity origins
+      - name: Build static Hub, Marketplace, and App snapshots for all 8 Trinity origins
         env:
           SRX_HUB_KEYS_JSON: ${{ secrets.SRX_HUB_KEYS_JSON }}
           NOW_UTC_INPUT: ${{ github.event.inputs.now_utc }}
@@ -174,7 +174,7 @@ jobs:
             grep -q "connect-src 'none'" "${out}/_headers"
           done
 
-      - name: Verify SharbhDev/catalog dry-run publish across all 6 Trinity origins
+      - name: Verify SharbhDev/catalog dry-run publish across all 8 Trinity origins
         run: |
           set -eu
           KEYS_DIR="$RUNNER_TEMP/catalog-dryrun-keys"
@@ -190,8 +190,10 @@ jobs:
             "sharbh:_catalog/catalog.json:market:sharbh-market" \
             "shulni:_catalog/shulni.json:hub:shulni-hub" \
             "shulni:_catalog/shulni.json:market:shulni-market" \
+            "shulni:_catalog/shulni.json:app:shulni-app" \
             "prangri:_catalog/prangri.json:hub:prangri-hub" \
-            "prangri:_catalog/prangri.json:market:prangri-market"; do
+            "prangri:_catalog/prangri.json:market:prangri-market" \
+            "prangri:_catalog/prangri.json:app:prangri-app"; do
             IFS=':' read -r brand cat_file mode proj <<EOF
           $entry
           EOF
@@ -335,6 +337,11 @@ jobs:
               curl -fsSL "${url}robots.txt" | grep -q "Sitemap:"
               curl -fsSL "${url}sitemap.xml" | grep -q "<urlset"
               curl -fsSL "${url}llms.txt" | grep -q "Sharbh Trinity"
+              case "$url" in
+                https://market.*)
+                  curl -fsSL "$url" | grep -q "pkg-card"
+                  ;;
+              esac
               code404=$(curl -sS -o /dev/null -w "%{http_code}" "${url}__nonexistent-probe__")
               echo "${url}__nonexistent-probe__ -> HTTP ${code404}"
               test "$code404" -eq 404

@@ -788,9 +788,13 @@ fn marketplace_paginates_105_rows_commits_digests_and_hides_tombstones() {
     assert!(p0.len() <= HUB_MAX_DISPLAY_SHARD_GZIP_BYTES);
     assert!(p1.len() <= HUB_MAX_DISPLAY_SHARD_GZIP_BYTES);
     assert!(mp.index_html.len() <= HUB_MAX_DISPLAY_SHARD_GZIP_BYTES);
-    assert!(p0.contains("../skill-p1/index.html"));
-    assert!(p1.contains("../skill-p0/index.html"));
+    assert!(p0.contains("../skill-p1/"));
+    assert!(p1.contains("../skill-p0/"));
     assert!(p0.contains("<details class=\"listing\" id=\"skills-pack-000\">"));
+    assert!(mp.index_html.contains("class=\"facet-chip\""));
+    assert_eq!(mp.index_html.matches("class=\"pkg-card\"").count(), 18);
+    assert!(!mp.index_html.contains("removed-pack"));
+    assert!(!mp.index_html.contains("/index.html\""));
     assert!(p0.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
     assert!(p0.contains("Yanked"));
     assert!(p0.contains("srx plugin add hub/skills/pack-001@1.0.0"));
@@ -1204,8 +1208,12 @@ fn cli_trinity_brands_and_market_root_layout_enforce_zero_js_invariants() {
         if mode == "market" {
             assert!(out_dir.join("wasi_plugin-p0").join("index.html").is_file());
             assert!(!out_dir.join("marketplace").exists());
+            assert!(index_html.contains("class=\"pkg-card\""));
+            assert!(index_html.contains("href=\"wasi_plugin-p0/\""));
+            assert!(!index_html.contains("/index.html\""));
         } else if mode == "hub" {
             assert!(out_dir.join("marketplace").join("index.html").is_file());
+            assert!(index_html.contains("href=\"marketplace/\""));
             assert!(
                 out_dir
                     .join("marketplace")

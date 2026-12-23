@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_DISPLAY_SUMMARY_BYTES: usize = 512;
+const MAX_INDEX_FEATURED_CARDS: usize = 18;
+const AUTO_OPEN_SHARD_THRESHOLD: usize = 15;
 
 /// Trinity brand identity emitted for dedicated static Hub and Marketplace origins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,6 +233,26 @@ fn validate_summary(raw: &str, id: &str) -> Result<(), HubError> {
     Ok(())
 }
 
+fn compute_shard_slugs(rows: &[HubDisplayRow]) -> Vec<Option<String>> {
+    let mut used_slugs = BTreeSet::new();
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        if row.status == HubListingStatus::Tombstone {
+            out.push(None);
+            continue;
+        }
+        let base_slug = sanitize_slug(&row.id);
+        let mut slug = base_slug.clone();
+        let mut suffix = 1u32;
+        while !used_slugs.insert(slug.clone()) {
+            slug = format!("{base_slug}-{suffix}");
+            suffix += 1;
+        }
+        out.push(Some(slug));
+    }
+    out
+}
+
 fn render_shard_html(
     shard: &HubDisplayShard,
     tap_id: &str,
@@ -240,24 +262,20 @@ fn render_shard_html(
     brand: HubBrand,
     mode: SiteMode,
 ) -> String {
+    let slugs = compute_shard_slugs(&shard.rows);
+    let visible_count = slugs.iter().filter(|s| s.is_some()).count();
+    let hidden_tombstones = shard.rows.len() - visible_count;
+    let open_attr = if visible_count <= AUTO_OPEN_SHARD_THRESHOLD {
+        " open"
+    } else {
+        ""
+    };
     let mut items = String::new();
-    let mut visible_count = 0usize;
-    let mut hidden_tombstones = 0usize;
-    let mut used_slugs = BTreeSet::new();
 
-    for row in &shard.rows {
-        if row.status == HubListingStatus::Tombstone {
-            hidden_tombstones += 1;
+    for (row, slug_opt) in shard.rows.iter().zip(slugs.iter()) {
+        let Some(slug) = slug_opt else {
             continue;
-        }
-        visible_count += 1;
-        let base_slug = sanitize_slug(&row.id);
-        let mut slug = base_slug.clone();
-        let mut suffix = 1u32;
-        while !used_slugs.insert(slug.clone()) {
-            slug = format!("{base_slug}-{suffix}");
-            suffix += 1;
-        }
+        };
         let status_badge = match row.status {
             HubListingStatus::Active => "<span class=\"badge badge-ok\">Active</span>",
             HubListingStatus::Yanked => "<span class=\"badge badge-warn\">Yanked</span>",
@@ -284,7 +302,7 @@ fn render_shard_html(
             }
         };
         items.push_str(&format!(
-            "<details class=\"listing\" id=\"{slug}\">\n\
+            "<details class=\"listing\" id=\"{slug}\"{open_attr}>\n\
 <summary><a class=\"anchor\" href=\"#{slug}\">#</a> <strong>{}</strong> {tier_badge} {status_badge} <span class=\"badge\">{}</span></summary>\n\
 {summary_html}\
 <dl class=\"meta-grid\">\
@@ -318,7 +336,7 @@ fn render_shard_html(
         pager.push_str("<nav class=\"pager\" aria-label=\"Pagination\">");
         if shard.page > 0 {
             pager.push_str(&format!(
-                "<a href=\"../{}-p{}/index.html\">Previous</a>",
+                "<a href=\"../{}-p{}/\">Previous</a>",
                 escape_html(&shard.facet),
                 shard.page - 1
             ));
@@ -330,7 +348,7 @@ fn render_shard_html(
         ));
         if shard.page + 1 < shard.total_pages {
             pager.push_str(&format!(
-                "<a href=\"../{}-p{}/index.html\">Next</a>",
+                "<a href=\"../{}-p{}/\">Next</a>",
                 escape_html(&shard.facet),
                 shard.page + 1
             ));
@@ -348,7 +366,7 @@ fn render_shard_html(
         SiteMode::Hub => (
             "../../style.css",
             format!(
-                "<a href=\"../../index.html\">{} Hub</a> / <a href=\"../index.html\">Marketplace</a> / <span>{}</span>",
+                "<a href=\"../../\">{} Hub</a> / <a href=\"../\">Marketplace</a> / <span>{}</span>",
                 brand.display_name(),
                 escape_html(&shard.shard_id)
             ),
@@ -357,7 +375,7 @@ fn render_shard_html(
         SiteMode::Market | SiteMode::App => (
             "../style.css",
             format!(
-                "<a href=\"{}\">{} Hub</a> / <a href=\"../index.html\">Marketplace</a> / <span>{}</span>",
+                "<a href=\"{}\">{} Hub</a> / <a href=\"../\">Marketplace</a> / <span>{}</span>",
                 brand.hub_url(),
                 brand.display_name(),
                 escape_html(&shard.shard_id)
@@ -420,14 +438,15 @@ fn render_marketplace_index_html(
     mode: SiteMode,
 ) -> String {
     let mut facet_cards = String::new();
+    let mut facet_chips = String::new();
+    let mut featured_cards = String::new();
+    let mut featured_count = 0usize;
+    let mut total_visible_listings = 0usize;
     let mut by_facet: BTreeMap<&str, (usize, usize, usize, Option<&str>)> = BTreeMap::new();
     for s in shards {
-        let visible = s
-            .shard
-            .rows
-            .iter()
-            .filter(|r| r.status != HubListingStatus::Tombstone)
-            .count();
+        let slugs = compute_shard_slugs(&s.shard.rows);
+        let visible = slugs.iter().filter(|x| x.is_some()).count();
+        total_visible_listings += visible;
         let entry = by_facet
             .entry(s.shard.facet.as_str())
             .or_insert((0, 0, 0, None));
@@ -437,15 +456,71 @@ fn render_marketplace_index_html(
         if entry.3.is_none() {
             entry.3 = Some(s.shard.shard_id.as_str());
         }
+        if featured_count < MAX_INDEX_FEATURED_CARDS {
+            for (row, slug_opt) in s.shard.rows.iter().zip(slugs.iter()) {
+                if featured_count >= MAX_INDEX_FEATURED_CARDS {
+                    break;
+                }
+                let Some(slug) = slug_opt else {
+                    continue;
+                };
+                featured_count += 1;
+                let href = format!("{}/#{slug}", escape_html(&s.shard.shard_id));
+                let tier_badge = match row.trust_tier {
+                    HubTrustTier::SignedManifest => {
+                        "<span class=\"badge badge-ok\">SignedManifest</span>"
+                    }
+                    HubTrustTier::UserPinned => {
+                        "<span class=\"badge badge-warn\">UserPinned</span>"
+                    }
+                    HubTrustTier::Blocked => "<span class=\"badge badge-bad\">Blocked</span>",
+                };
+                let status_badge = match row.status {
+                    HubListingStatus::Active => "",
+                    HubListingStatus::Yanked => " <span class=\"badge badge-warn\">Yanked</span>",
+                    HubListingStatus::Tombstone => "",
+                };
+                let summary_text = if row.summary.is_empty() {
+                    "Signed catalog artifact verified offline against the TUF root."
+                } else {
+                    row.summary.as_str()
+                };
+                let cmd_html = match row.install_command() {
+                    Some(cmd) => format!(
+                        "<pre class=\"card-cmd\"><code>{}</code></pre>",
+                        escape_html(&cmd)
+                    ),
+                    None => String::new(),
+                };
+                featured_cards.push_str(&format!(
+                    "<article class=\"pkg-card\">\n\
+<div class=\"card-top\"><span class=\"badge\">{}</span> {tier_badge}{status_badge}</div>\n\
+<div class=\"card-title\"><a href=\"{href}\">{}</a><span class=\"card-ver\">v{}</span></div>\n\
+<p class=\"card-desc\">{}</p>\n\
+{cmd_html}\n\
+<div class=\"card-foot\"><span>{} &middot; {} B</span><a href=\"{href}\">Inspect &rarr;</a></div>\n\
+</article>\n",
+                    escape_html(row.class.as_str()),
+                    escape_html(&row.id),
+                    escape_html(&row.version),
+                    escape_html(summary_text),
+                    escape_html(&row.license_spdx),
+                    row.byte_size,
+                ));
+            }
+        }
     }
 
+    let facet_count = by_facet.len();
     for (facet, (pages, visible, total, first_id)) in by_facet {
         let target = first_id.unwrap_or(facet);
+        let target_esc = escape_html(target);
+        let facet_esc = escape_html(facet);
+        facet_chips.push_str(&format!(
+            "<a class=\"facet-chip\" href=\"{target_esc}/\"><span>{facet_esc}</span><span class=\"facet-count\">{visible}</span></a>\n"
+        ));
         facet_cards.push_str(&format!(
-            "<tr><td><a href=\"{}/index.html\"><strong>{}</strong></a></td><td>{pages}</td><td>{visible}</td><td>{total}</td><td><code>srx hub search --class {} --query term</code></td></tr>\n",
-            escape_html(target),
-            escape_html(facet),
-            escape_html(facet),
+            "<tr><td><a href=\"{target_esc}/\"><strong>{facet_esc}</strong></a></td><td>{pages}</td><td>{visible}</td><td>{total}</td><td><code>srx hub search --class {facet_esc} --query term</code></td></tr>\n"
         ));
     }
 
@@ -455,11 +530,31 @@ fn render_marketplace_index_html(
         );
     }
 
+    let facet_section = if facet_chips.is_empty() {
+        String::new()
+    } else {
+        format!("<h2>Browse by Facet</h2>\n<div class=\"facet-bar\">\n{facet_chips}</div>\n")
+    };
+    let featured_section = if featured_cards.is_empty() {
+        String::new()
+    } else {
+        let more_note = if total_visible_listings > featured_count {
+            format!(
+                "<p class=\"meta\">Showing {featured_count} of {total_visible_listings} signed listings. Open a facet above for full paginated shards.</p>\n"
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "<h2>Featured Catalog Listings</h2>\n{more_note}<div class=\"card-grid\">\n{featured_cards}</div>\n"
+        )
+    };
+
     let (css_href, breadcrumb_html, canonical) = match mode {
         SiteMode::Hub => (
             "../style.css",
             format!(
-                "<a href=\"../index.html\">{} Hub</a> / <span>Marketplace</span>",
+                "<a href=\"../\">{} Hub</a> / <span>Marketplace</span>",
                 brand.display_name()
             ),
             format!("{}marketplace/", brand.hub_url()),
@@ -486,13 +581,13 @@ fn render_marketplace_index_html(
 <a class=\"btn\" href=\"{}\">{} App</a>\
 </div>\n\
 <div class=\"kpi-strip\">\
-<div class=\"kpi\"><strong>{}</strong><span>Display Shards</span></div>\
+<div class=\"kpi\"><strong>{total_visible_listings}</strong><span>Signed Listings</span></div>\
+<div class=\"kpi\"><strong>{facet_count}</strong><span>Catalog Facets</span></div>\
 <div class=\"kpi\"><strong>v{root_version}</strong><span>TUF Root</span></div>\
-<div class=\"kpi\"><strong>v{snapshot_version}</strong><span>Snapshot</span></div>\
 <div class=\"kpi\"><strong>{revocation_epoch}</strong><span>CRL Epoch</span></div>\
 </div>\n\
 </section>\n\
-<div class=\"panel\"><strong>Verify and Search Offline</strong><p>Query signed display shards locally with <code>srx</code>:</p>\
+{facet_section}{featured_section}<div class=\"panel\"><strong>Verify and Search Offline</strong><p>Query signed display shards locally with <code>srx</code>:</p>\
 <pre><code>srx hub search --snapshot snapshot.json --root root.json --query term</code></pre></div>\n\
 <h2>Catalog Facets</h2>\n\
 <div class=\"table-scroll\"><table>\n<thead><tr><th>Facet</th><th>Pages</th><th>Visible</th><th>Total</th><th>Offline Search</th></tr></thead>\n<tbody>\n{facet_cards}</tbody>\n</table></div>",
@@ -504,7 +599,6 @@ fn render_marketplace_index_html(
         brand.display_name(),
         brand.app_url(),
         brand.display_name(),
-        shards.len(),
         tap_upper = escape_html(&tap_id.to_ascii_uppercase()),
     );
     let title = format!("{} Marketplace", brand.display_name());

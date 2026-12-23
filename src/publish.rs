@@ -72,7 +72,7 @@ pub fn render_branded_hub_html(
 <h1>{name} Hub Catalog</h1>\n\
 <p class=\"lead\">Static, cryptographically signed artifact index verified offline against <code>root.json</code> and <code>snapshot.json</code>. Zero JavaScript, zero cookies, AirgapLocal by default.</p>\n\
 <div class=\"btn-row\">\
-<a class=\"btn btn-primary\" href=\"marketplace/index.html\">Browse Marketplace</a>\
+<a class=\"btn btn-primary\" href=\"marketplace/\">Browse Marketplace</a>\
 <a class=\"btn\" href=\"{}\">{} Marketplace</a>\
 <a class=\"btn\" href=\"{}\">{name} Website</a>\
 <a class=\"btn\" href=\"{}\">{name} App</a>\
