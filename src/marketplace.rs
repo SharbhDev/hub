@@ -258,6 +258,7 @@ fn pretty_facet_label(facet: &str) -> String {
         "theme" => "Themes".to_owned(),
         "skill" => "Skills".to_owned(),
         "cedar_policy_pack" => "Cedar Policies".to_owned(),
+        "eval_smoke_suite" => "Eval Suites".to_owned(),
         "wasi_plugin" => "WASI Plugins".to_owned(),
         other => other.replace('_', " "),
     }

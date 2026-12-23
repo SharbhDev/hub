@@ -434,15 +434,18 @@ h3{{font-size:1.06rem;font-weight:700;margin:1.1rem 0 .4rem}}\n\
 .catalog-scope:has(#flt-theme:checked) label[for=\"flt-theme\"],\
 .catalog-scope:has(#flt-skill:checked) label[for=\"flt-skill\"],\
 .catalog-scope:has(#flt-cedar_policy_pack:checked) label[for=\"flt-cedar_policy_pack\"],\
+.catalog-scope:has(#flt-eval_smoke_suite:checked) label[for=\"flt-eval_smoke_suite\"],\
 .catalog-scope:has(#flt-wasi_plugin:checked) label[for=\"flt-wasi_plugin\"]{{background:var(--ac-soft);border-color:var(--bd-hi);color:var(--ac-hi)}}\n\
 .catalog-scope:has(#flt-all:checked) label[for=\"flt-all\"] .facet-count,\
 .catalog-scope:has(#flt-theme:checked) label[for=\"flt-theme\"] .facet-count,\
 .catalog-scope:has(#flt-skill:checked) label[for=\"flt-skill\"] .facet-count,\
 .catalog-scope:has(#flt-cedar_policy_pack:checked) label[for=\"flt-cedar_policy_pack\"] .facet-count,\
+.catalog-scope:has(#flt-eval_smoke_suite:checked) label[for=\"flt-eval_smoke_suite\"] .facet-count,\
 .catalog-scope:has(#flt-wasi_plugin:checked) label[for=\"flt-wasi_plugin\"] .facet-count{{background:var(--ac);color:var(--ac-ink)}}\n\
 .catalog-scope:has(#flt-theme:checked) .pkg-card:not([data-facet=\"theme\"]),\
 .catalog-scope:has(#flt-skill:checked) .pkg-card:not([data-facet=\"skill\"]),\
 .catalog-scope:has(#flt-cedar_policy_pack:checked) .pkg-card:not([data-facet=\"cedar_policy_pack\"]),\
+.catalog-scope:has(#flt-eval_smoke_suite:checked) .pkg-card:not([data-facet=\"eval_smoke_suite\"]),\
 .catalog-scope:has(#flt-wasi_plugin:checked) .pkg-card:not([data-facet=\"wasi_plugin\"]){{display:none}}\n\
 .grid-3{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:1rem;margin:1rem 0}}\n\
 .card-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:1rem;margin:1rem 0 1.75rem}}\n\
