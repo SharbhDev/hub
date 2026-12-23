@@ -1,0 +1,9 @@
+#![forbid(unsafe_code)]
+#![deny(rust_2018_idioms)]
+
+//! Pure-Rust `MIT` static `TUF` + `DSSE` catalog and SigV4 presigner for Sharbh Hub (`ADR-0014`).
+
+pub mod dsse;
+pub mod publish;
+pub mod sigv4;
+pub mod tuf;

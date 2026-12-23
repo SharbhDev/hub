@@ -1,0 +1,231 @@
+#![forbid(unsafe_code)]
+#![deny(rust_2018_idioms)]
+
+//! CLI entrypoint for `srx-hub` (`SharbhDev/hub`).
+
+use ed25519_dalek::SigningKey;
+use hub::dsse::TufRoleDelegation;
+use hub::publish::emit_static_hub_dir;
+use hub::tuf::{
+    HUB_MAX_SNAPSHOT_BYTES, HUB_SNAPSHOT_SCHEMA_VERSION, HubArtifactClass, HubManifest,
+    HubSnapshotSigningKeys, HubSnapshotVersions, HubVerifyOptions, MirrorLocator, TufClientState,
+    TufRevocationMetadata, TufRootMetadata, WasiCapabilityProof, build_signed_hub_snapshot,
+    sha256_hex_lower, verify_static_hub_snapshot,
+};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+fn key_hex(sk: &SigningKey) -> String {
+    sk.verifying_key()
+        .to_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn print_help() {
+    println!("srx-hub {}", env!("CARGO_PKG_VERSION"));
+    println!("Usage:");
+    println!(
+        "  srx-hub verify --snapshot <path> --root <path> [--allow-wasi-plugins] [--now-utc <secs>]"
+    );
+    println!("  srx-hub demo-publish --out <dir>");
+}
+
+fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    let Some(cmd) = args.next() else {
+        print_help();
+        return ExitCode::SUCCESS;
+    };
+    match cmd.as_str() {
+        "--help" | "-h" => {
+            print_help();
+            ExitCode::SUCCESS
+        }
+        "verify" => {
+            let mut snapshot: Option<PathBuf> = None;
+            let mut root: Option<PathBuf> = None;
+            let mut allow_wasi_plugins = false;
+            let mut now_utc: i64 = 1_800_000_000;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--snapshot" => snapshot = args.next().map(PathBuf::from),
+                    "--root" => root = args.next().map(PathBuf::from),
+                    "--allow-wasi-plugins" => allow_wasi_plugins = true,
+                    "--now-utc" => {
+                        if let Some(raw) = args.next()
+                            && let Ok(parsed) = raw.parse::<i64>()
+                        {
+                            now_utc = parsed;
+                        }
+                    }
+                    other => {
+                        eprintln!("error: unknown flag '{other}'");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            let (Some(snap_path), Some(root_path)) = (snapshot, root) else {
+                eprintln!("error: --snapshot and --root are required");
+                return ExitCode::FAILURE;
+            };
+            let snap_bytes = match fs::read(&snap_path) {
+                Ok(b) if b.len() <= HUB_MAX_SNAPSHOT_BYTES => b,
+                Ok(b) => {
+                    eprintln!("error: snapshot exceeds 2 MiB ({} bytes)", b.len());
+                    return ExitCode::FAILURE;
+                }
+                Err(e) => {
+                    eprintln!("error: read snapshot: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let root_bytes = match fs::read(&root_path) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("error: read root: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let root_meta: TufRootMetadata = match serde_json::from_slice(&root_bytes) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("error: parse root JSON: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match verify_static_hub_snapshot(
+                &snap_bytes,
+                &root_meta,
+                &TufClientState::default(),
+                now_utc,
+                HubVerifyOptions { allow_wasi_plugins },
+            ) {
+                Ok(v) => {
+                    println!(
+                        "hub snapshot verified: root=v{} snapshot=v{} manifests={}",
+                        v.root.version,
+                        v.snapshot.version,
+                        v.manifests.len()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "demo-publish" => {
+            let mut out_dir: Option<PathBuf> = None;
+            while let Some(arg) = args.next() {
+                if arg == "--out" {
+                    out_dir = args.next().map(PathBuf::from);
+                }
+            }
+            let Some(out) = out_dir else {
+                eprintln!("error: --out is required");
+                return ExitCode::FAILURE;
+            };
+            let sk = SigningKey::from_bytes(&[0x55u8; 32]);
+            let mut keys = BTreeMap::new();
+            keys.insert("demo-1".to_owned(), key_hex(&sk));
+            let del = TufRoleDelegation {
+                threshold: 1,
+                key_ids: vec!["demo-1".to_owned()],
+            };
+            let mut targets = BTreeMap::new();
+            targets.insert(HubArtifactClass::WasiPlugin, del.clone());
+            let root = TufRootMetadata {
+                schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
+                version: 1,
+                expires_utc_secs: 2_000_000_000,
+                keys,
+                root: del.clone(),
+                timestamp: del.clone(),
+                snapshot: del.clone(),
+                revocation: del,
+                targets,
+            };
+            let rev = TufRevocationMetadata {
+                epoch: 1,
+                expires_utc_secs: 2_000_000_000,
+                revoked_key_ids: vec![],
+                revoked_manifest_sha256s: vec![],
+            };
+            let manifest = HubManifest {
+                schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
+                id: "plugins-wasi/echo".to_owned(),
+                class: HubArtifactClass::WasiPlugin,
+                version: "0.1.0".to_owned(),
+                license_spdx: "MIT".to_owned(),
+                sha256: sha256_hex_lower(b"demo-wasm"),
+                byte_size: 4096,
+                chunk_size: 0,
+                chunk_sha256s: vec![],
+                mirrors: vec![MirrorLocator {
+                    url: "https://hub.sharbh.dev/objects/plugins-wasi/echo.wasm".to_owned(),
+                    commit_oid: None,
+                    provider: "r2".to_owned(),
+                }],
+                canonical_chat_template: None,
+                is_blind_holdout: false,
+                wasi_capability_proof: Some(WasiCapabilityProof {
+                    wit_world: "sharbh:core/tool-host@1.0.0".to_owned(),
+                    declared_capabilities: vec!["blob_read".to_owned(), "clock_read".to_owned()],
+                    cedar_policy_sha256: sha256_hex_lower(b"permit(principal, action, resource);"),
+                    max_fuel_budget: 100_000,
+                    max_linear_memory_bytes: 16 * 1024 * 1024,
+                    max_wall_timeout_ms: 5_000,
+                    max_table_elements: 1_024,
+                }),
+            };
+            let mut tv = BTreeMap::new();
+            tv.insert(HubArtifactClass::WasiPlugin, 1);
+            let mut tkeys = BTreeMap::new();
+            tkeys.insert(HubArtifactClass::WasiPlugin, vec![("demo-1", &sk)]);
+            let snap = match build_signed_hub_snapshot(
+                &root,
+                &rev,
+                &[manifest],
+                &HubSnapshotVersions {
+                    generated_utc_secs: 1_800_000_000,
+                    expires_utc_secs: 2_000_000_000,
+                    timestamp_version: 1,
+                    snapshot_version: 1,
+                    targets_versions: tv,
+                },
+                &HubSnapshotSigningKeys {
+                    root: vec![("demo-1", &sk)],
+                    timestamp: vec![("demo-1", &sk)],
+                    snapshot: vec![("demo-1", &sk)],
+                    revocation: vec![("demo-1", &sk)],
+                    targets: tkeys,
+                },
+            ) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("error: build snapshot: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match emit_static_hub_dir(&out, &root, &snap) {
+                Ok(bytes) => {
+                    println!("published demo hub to {} ({bytes} bytes)", out.display());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        other => {
+            eprintln!("error: unknown command '{other}'");
+            ExitCode::FAILURE
+        }
+    }
+}
