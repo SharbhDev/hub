@@ -160,7 +160,7 @@ pub fn generate_signing_key_file(
     }
 
     let mut seed = Zeroizing::new([0u8; 32]);
-    getrandom::getrandom(&mut *seed).map_err(|e| HubOpsError::EntropyFailed {
+    getrandom::fill(&mut *seed).map_err(|e| HubOpsError::EntropyFailed {
         detail: e.to_string(),
     })?;
     let mut hex_line = Zeroizing::new(encode_hex_lower(&*seed));

@@ -1,6 +1,6 @@
 //! Clean-room pure-Rust AWS Signature Version 4 (`HMAC-SHA256`) presigner for R2/S3 mirrors.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zeroize::Zeroizing;
