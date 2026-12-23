@@ -89,7 +89,7 @@ fn static_hub_snapshot_publish_verify_and_wasi_proof_guards() {
         id: "policies-cedar/airgap".to_owned(),
         class: HubArtifactClass::CedarPolicyPack,
         version: "1.0.0".to_owned(),
-        license_spdx: "MIT".to_owned(),
+        license_spdx: "Apache-2.0".to_owned(),
         sha256: sha256_hex_lower(b"cedar"),
         byte_size: 1024,
         chunk_size: 0,

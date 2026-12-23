@@ -7,7 +7,7 @@
 
 ## Overview
 
-`SharbhDev/hub` builds `srx-hub`, a pure-Rust (`MIT`) static catalog publisher and verifier for Sharbh (`ADR-0014`).
+`SharbhDev/hub` builds `srx-hub`, a pure-Rust (`Apache-2.0`) static catalog publisher and verifier for Sharbh (`ADR-0014`).
 It publishes a deterministic `< 2 MiB` signed catalog snapshot (`hub.sharbh.dev`) across Cloudflare Pages and Git sparse-index mirrors.
 Multi-gigabyte model weight blobs stay federated on external HTTPS mirrors (Cloudflare R2, `OCI` 1.1 registries, S3, or Hugging Face mirrors).
 

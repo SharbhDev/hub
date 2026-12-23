@@ -161,7 +161,7 @@ fn main() -> ExitCode {
                 id: "plugins-wasi/echo".to_owned(),
                 class: HubArtifactClass::WasiPlugin,
                 version: "0.1.0".to_owned(),
-                license_spdx: "MIT".to_owned(),
+                license_spdx: "Apache-2.0".to_owned(),
                 sha256: sha256_hex_lower(b"demo-wasm"),
                 byte_size: 4096,
                 chunk_size: 0,

@@ -1,8 +1,7 @@
-# Third-Party Notices — Sharbh Hub
+Sharbh Hub
+Copyright 2026 Sarvex Jatasra
 
-Sharbh Hub is licensed under the MIT License (`LICENSE`). It compiles the third-party crate listed below under a scoped license exception in `deny.toml`.
+This product is licensed under the Apache License, Version 2.0 (LICENSE).
 
-## `unicode-ident` (`Unicode-3.0`)
-
-* **License:** `Unicode-3.0` (data-table crate, transitive via `proc-macro2`/`syn`).
-* **Attribution:** Copyright Unicode, Inc. Used under the Unicode License v3.
+Third-party attributions:
+- unicode-ident (Unicode-3.0): transitive Unicode data-table crate. Copyright Unicode, Inc.
