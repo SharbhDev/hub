@@ -1,0 +1,8 @@
+# Third-Party Notices — Sharbh Hub
+
+Sharbh Hub is licensed under the MIT License (`LICENSE`). It compiles the third-party crate listed below under a scoped license exception in `deny.toml`.
+
+## `unicode-ident` (`Unicode-3.0`)
+
+* **License:** `Unicode-3.0` (data-table crate, transitive via `proc-macro2`/`syn`).
+* **Attribution:** Copyright Unicode, Inc. Used under the Unicode License v3.
