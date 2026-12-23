@@ -79,8 +79,10 @@ jobs:
             "sharbh:market:sharbh-market" \
             "shulni:hub:shulni-hub" \
             "shulni:market:shulni-market" \
+            "shulni:app:shulni-app" \
             "prangri:hub:prangri-hub" \
-            "prangri:market:prangri-market"; do
+            "prangri:market:prangri-market" \
+            "prangri:app:prangri-app"; do
             brand="${entry%%:*}"
             rest="${entry#*:}"
             mode="${rest%%:*}"
@@ -115,8 +117,10 @@ jobs:
             "sharbh:market:sharbh-market" \
             "shulni:hub:shulni-hub" \
             "shulni:market:shulni-market" \
+            "shulni:app:shulni-app" \
             "prangri:hub:prangri-hub" \
-            "prangri:market:prangri-market"; do
+            "prangri:market:prangri-market" \
+            "prangri:app:prangri-app"; do
             rest="${entry#*:}"
             mode="${rest%%:*}"
             proj="${rest#*:}"
@@ -136,7 +140,13 @@ jobs:
             else
               test -f "${out}/index.html"
             fi
-            ls "${out}/shards/"*.json >/dev/null
+            test -f "${out}/404.html"
+            test -f "${out}/robots.txt"
+            test -f "${out}/sitemap.xml"
+            test -f "${out}/llms.txt"
+            if [ "$mode" != "app" ]; then
+              ls "${out}/shards/"*.json >/dev/null
+            fi
             if find "$out" -type f \( -name "*.js" -o -name "*.wasm" \) | grep -q .; then
               echo "${proj}: Forbidden .js or .wasm file detected" >&2
               exit 1
@@ -280,7 +290,23 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: pages deploy ./dist/prangri-market --project-name=prangri-market --branch=main
 
-      - name: Smoke-check all 6 live Trinity Hub and Marketplace origins
+      - name: Deploy shulni-app
+        if: steps.cf.outputs.configured == 'true'
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy ./dist/shulni-app --project-name=shulni-app --branch=main
+
+      - name: Deploy prangri-app
+        if: steps.cf.outputs.configured == 'true'
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy ./dist/prangri-app --project-name=prangri-app --branch=main
+
+      - name: Smoke-check all 8 live Trinity Hub, Marketplace, and App origins
         if: steps.cf.outputs.configured == 'true'
         run: |
           set -euo pipefail
@@ -289,8 +315,10 @@ jobs:
             "https://market.sharbh.dev/" \
             "https://hub.shulni.dev/" \
             "https://market.shulni.dev/" \
+            "https://app.shulni.dev/" \
             "https://hub.prangri.dev/" \
-            "https://market.prangri.dev/"; do
+            "https://market.prangri.dev/" \
+            "https://app.prangri.dev/"; do
             ok=0
             for attempt in 1 2 3 4 5 6; do
               hdrs=$(curl -sSI "$url" || true)
@@ -303,5 +331,12 @@ jobs:
             done
             if [ "$ok" -ne 1 ]; then
               echo "::warning::Timed out waiting for ${url} CSP/200"
+            else
+              curl -fsSL "${url}robots.txt" | grep -q "Sitemap:"
+              curl -fsSL "${url}sitemap.xml" | grep -q "<urlset"
+              curl -fsSL "${url}llms.txt" | grep -q "Sharbh Trinity"
+              code404=$(curl -sS -o /dev/null -w "%{http_code}" "${url}__nonexistent-probe__")
+              echo "${url}__nonexistent-probe__ -> HTTP ${code404}"
+              test "$code404" -eq 404
             fi
           done

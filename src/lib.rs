@@ -9,4 +9,5 @@ pub mod ops;
 pub mod publish;
 pub mod sigv4;
 pub mod tuf;
+pub mod ui;
 pub mod webseed;

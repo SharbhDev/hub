@@ -40,7 +40,7 @@ fn print_help() {
         "  srx-hub verify --snapshot <path> --root <path> [--shards-dir <dir>] [--allow-wasi-plugins] [--now-utc <secs>]"
     );
     println!(
-        "  srx-hub publish --catalog <path> --keys-dir <dir> --out <dir> [--brand <sharbh|shulni|prangri>] [--mode <hub|market>] [--now-utc <secs>]"
+        "  srx-hub publish --catalog <path> --keys-dir <dir> --out <dir> [--brand <sharbh|shulni|prangri>] [--mode <hub|market|app>] [--now-utc <secs>]"
     );
     println!(
         "  srx-hub presign --host <host> --path </bucket/key> [--region auto] --amz-date <YYYYMMDDTHHMMSSZ> [--expires <secs>]"
@@ -49,7 +49,7 @@ fn print_help() {
     println!("  srx-hub pack-keys --keys-dir <dir> --out <path> [--key-id <id>...] [--force]");
     println!("  srx-hub webseed-hash --file <path> [--piece-length <bytes>] [--url <https-url>]");
     println!(
-        "  srx-hub demo-publish --out <dir> [--brand <sharbh|shulni|prangri>] [--mode <hub|market>]"
+        "  srx-hub demo-publish --out <dir> [--brand <sharbh|shulni|prangri>] [--mode <hub|market|app>]"
     );
 }
 
@@ -236,13 +236,15 @@ fn main() -> ExitCode {
                     }
                     "--mode" => {
                         let Some(raw) = args.next() else {
-                            eprintln!("error: --mode requires hub or market");
+                            eprintln!("error: --mode requires hub, market, or app");
                             return ExitCode::FAILURE;
                         };
                         match SiteMode::from_str_opt(&raw) {
                             Some(m) => mode = m,
                             None => {
-                                eprintln!("error: invalid --mode '{raw}' (expected hub or market)");
+                                eprintln!(
+                                    "error: invalid --mode '{raw}' (expected hub, market, or app)"
+                                );
                                 return ExitCode::FAILURE;
                             }
                         }
@@ -506,13 +508,15 @@ fn main() -> ExitCode {
                     }
                     "--mode" => {
                         let Some(raw) = args.next() else {
-                            eprintln!("error: --mode requires hub or market");
+                            eprintln!("error: --mode requires hub, market, or app");
                             return ExitCode::FAILURE;
                         };
                         match SiteMode::from_str_opt(&raw) {
                             Some(m) => mode = m,
                             None => {
-                                eprintln!("error: invalid --mode '{raw}' (expected hub or market)");
+                                eprintln!(
+                                    "error: invalid --mode '{raw}' (expected hub, market, or app)"
+                                );
                                 return ExitCode::FAILURE;
                             }
                         }

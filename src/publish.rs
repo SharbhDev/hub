@@ -5,6 +5,7 @@ use crate::marketplace::{GeneratedMarketplace, HubBrand, SiteMode};
 use crate::tuf::{
     HUB_MAX_SNAPSHOT_BYTES, HubError, HubManifest, StaticHubSnapshot, TufRootMetadata,
 };
+use crate::ui::{FoundryPage, escape_html, render_foundry_css, render_foundry_page};
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
@@ -15,16 +16,9 @@ pub const HUB_PAGES_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 
 /// Compact accessible stylesheet with zero external fonts, images, or URLs.
 pub const HUB_STATIC_CSS: &str = ":root{color-scheme:light dark;font-family:system-ui,-apple-system,sans-serif;line-height:1.5}body{margin:2rem auto;max-width:72rem;padding:0 1rem}h1,h2{line-height:1.2}code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9rem}table{border-collapse:collapse;width:100%;margin-top:1rem}th,td{border:1px solid #8886;padding:.5rem;text-align:left;vertical-align:top;word-break:break-word}th{background:#8882}.meta{opacity:.8;font-size:.95rem}.nav,.pager{display:flex;gap:.75rem;align-items:center;flex-wrap:wrap;margin:1rem 0}.badge{display:inline-block;border:1px solid #8886;border-radius:999px;padding:.1rem .5rem;font-size:.78rem;font-weight:600}.badge-ok{border-color:#2e9e5b;color:#2e9e5b}.badge-warn{border-color:#c98a1c;color:#c98a1c}.badge-bad{border-color:#cc3b3b;color:#cc3b3b}details.listing{border:1px solid #8886;border-radius:.5rem;padding:.65rem .9rem;margin:.75rem 0}details.listing:target{border-color:#c98a1c;outline:2px solid #c98a1c66}details.listing summary{cursor:pointer;list-style:none}details.listing summary .anchor{text-decoration:none;opacity:.6;margin-right:.35rem}.meta-grid{display:grid;grid-template-columns:max-content 1fr;gap:.25rem .9rem;margin:.6rem 0}.meta-grid dt{font-weight:600;opacity:.85}.meta-grid dd{margin:0;word-break:break-word}\n";
 
-/// Renders the static stylesheet with the selected Trinity brand `:target` accent color.
+/// Renders the full Foundry design-system CSS for the selected Trinity brand (`0` external URLs).
 pub fn render_static_css(brand: HubBrand) -> String {
-    let accent = brand.accent_hex();
-    if brand == HubBrand::Sharbh {
-        return HUB_STATIC_CSS.to_owned();
-    }
-    HUB_STATIC_CSS.replace(
-        "details.listing:target{border-color:#c98a1c;outline:2px solid #c98a1c66}",
-        &format!("details.listing:target{{border-color:{accent};outline:2px solid {accent}66}}"),
-    )
+    render_foundry_css(brand)
 }
 
 #[derive(Debug, Serialize)]
@@ -36,21 +30,6 @@ struct HubIndexSummary {
     snapshot_bytes: usize,
 }
 
-fn escape_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 /// Renders a static zero-JS, zero-WASM HTML5 catalog page from verified snapshot metadata.
 pub fn render_static_hub_html(
     root: &TufRootMetadata,
@@ -59,7 +38,7 @@ pub fn render_static_hub_html(
     render_branded_hub_html(root, snapshot, HubBrand::Sharbh)
 }
 
-/// Renders a Trinity-branded zero-JS, zero-WASM HTML5 Hub catalog page.
+/// Renders a Trinity-branded Foundry HTML5 Hub catalog page (`0 B JS`, `0 B WASM`).
 pub fn render_branded_hub_html(
     root: &TufRootMetadata,
     snapshot: &StaticHubSnapshot,
@@ -86,44 +65,251 @@ pub fn render_branded_hub_html(
         rows.push_str("</code></td></tr>\n");
     }
 
-    let mut trinity_links = vec![format!(
-        "<a href=\"{}\">{} Website</a>",
-        brand.website_url(),
-        brand.display_name()
-    )];
-    trinity_links.push(format!(
-        "<a href=\"{}\">{} Marketplace</a>",
+    let name = brand.display_name();
+    let body = format!(
+        "<section class=\"hero\">\n\
+<div class=\"eyebrow\">{} SIGNED ARTIFACT HUB &middot; DSSE v1 Ed25519</div>\n\
+<h1>{name} Hub Catalog</h1>\n\
+<p class=\"lead\">Static, cryptographically signed artifact index verified offline against <code>root.json</code> and <code>snapshot.json</code>. Zero JavaScript, zero cookies, AirgapLocal by default.</p>\n\
+<div class=\"btn-row\">\
+<a class=\"btn btn-primary\" href=\"marketplace/index.html\">Browse Marketplace</a>\
+<a class=\"btn\" href=\"{}\">{} Marketplace</a>\
+<a class=\"btn\" href=\"{}\">{name} Website</a>\
+<a class=\"btn\" href=\"{}\">{name} App</a>\
+</div>\n\
+<div class=\"kpi-strip\">\
+<div class=\"kpi\"><strong>{}</strong><span>Signed Artifacts</span></div>\
+<div class=\"kpi\"><strong>v{}</strong><span>Schema</span></div>\
+<div class=\"kpi\"><strong>v{}</strong><span>TUF Root</span></div>\
+<div class=\"kpi\"><strong>{}</strong><span>UTC Epoch</span></div>\
+</div>\n\
+</section>\n\
+<div class=\"panel\"><strong>Verify This Snapshot Offline</strong><p>Check signatures, thresholds, and anti-rollback epochs locally:</p>\
+<pre><code>srx hub verify --snapshot snapshot.json --root root.json</code></pre></div>\n\
+<h2>Signed Artifacts</h2>\n\
+<div class=\"table-scroll\"><table>\n<thead><tr><th>ID</th><th>Class</th><th>Version</th><th>License</th><th>SHA-256</th></tr></thead>\n<tbody>\n{rows}</tbody>\n</table></div>",
+        name.to_ascii_uppercase(),
         brand.market_url(),
-        brand.display_name()
-    ));
-    for other in HubBrand::ALL {
-        if other != brand {
-            trinity_links.push(format!(
-                "<a href=\"{}\">{} Hub</a>",
-                other.hub_url(),
-                other.display_name()
-            ));
-        }
-    }
-    let footer_nav = format!(
-        "<footer class=\"meta\"><nav class=\"nav\" aria-label=\"Sharbh Trinity\">{}</nav></footer>\n",
-        trinity_links.join(" | ")
-    );
-
-    let html = format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>{} Hub Catalog</title>\n<link rel=\"stylesheet\" href=\"style.css\">\n</head>\n<body>\n<h1>{} Hub Catalog</h1>\n<p class=\"meta\">Schema v{} | Root v{} | Generated {} UTC | Artifacts: {}</p>\n<nav class=\"nav\"><a href=\"marketplace/index.html\">{} Marketplace (0 B JS)</a> | <a href=\"{}\">{}</a></nav>\n<p>Verify this snapshot offline:</p>\n<pre><code>srx hub verify --snapshot snapshot.json --root root.json</code></pre>\n<h2>Signed Artifacts</h2>\n<table>\n<thead><tr><th>ID</th><th>Class</th><th>Version</th><th>License</th><th>SHA-256</th></tr></thead>\n<tbody>\n{}</tbody>\n</table>\n{footer_nav}</body>\n</html>\n",
-        brand.display_name(),
-        brand.display_name(),
+        name,
+        brand.website_url(),
+        brand.app_url(),
+        snapshot.manifest_envelopes.len(),
         snapshot.schema_version,
         root.version,
         snapshot.generated_utc_secs,
-        snapshot.manifest_envelopes.len(),
-        brand.display_name(),
-        brand.market_url(),
-        brand.market_url().trim_end_matches('/'),
-        rows
     );
-    Ok(html)
+    let title = format!("{name} Hub Catalog");
+    let desc = format!(
+        "Signed DSSE v1 Ed25519 static catalog for {name} (Root v{}, {} artifacts, 0 B JS).",
+        root.version,
+        snapshot.manifest_envelopes.len()
+    );
+    Ok(render_foundry_page(&FoundryPage {
+        brand,
+        mode: SiteMode::Hub,
+        title: &title,
+        description: &desc,
+        canonical: brand.hub_url(),
+        css_href: "style.css",
+        body_html: &body,
+        pill_label: "Hub · 0 B JS",
+        pill_ok: true,
+    }))
+}
+
+/// Renders a Trinity-branded Foundry HTML5 App portal (`app.shulni.dev`, `app.prangri.dev`, `0 B JS`).
+pub fn render_branded_app_html(
+    root: &TufRootMetadata,
+    snapshot: &StaticHubSnapshot,
+    brand: HubBrand,
+) -> String {
+    let name = brand.display_name();
+    let (eyebrow, headline, lead, drills_label, drills_url, quickstart, cards) = match brand {
+        HubBrand::Sharbh => (
+            "SHARBH ZERO-TRUST WORKSPACE · V0.3.0 STAGED",
+            "Sharbh App Workspace",
+            "Origin-isolated web surface for Sharbh agents with blind E2EE relay, Cedar policy checks, and zero browser-stored secrets.",
+            "Open Sharbh Drills",
+            "https://sharbh.dev/learn/",
+            "srx web --airgap-local",
+            "<div class=\"panel\"><h3>Zero-Trust Tunnel</h3><p>Authenticated sessions run on an isolated origin with strict CSP and zero cookies.</p></div>\
+<div class=\"panel\"><h3>Signed Catalog</h3><p>Verify plugins and Cedar policies offline against <code>hub.sharbh.dev</code>.</p></div>\
+<div class=\"panel\"><h3>AirgapLocal First</h3><p>Fresh installs keep all state local with zero outbound telemetry.</p></div>",
+        ),
+        HubBrand::Shulni => (
+            "SHULNI COMPILER WORKBENCH · .SN TO ISO C11 & WASI 0.3",
+            "Shulni App Workbench",
+            "Origin-isolated companion portal for the Shulni (.sn) compiler, effect-checked libraries, and deterministic ISO C11 / WASI 0.3 sandboxes.",
+            "Open Shulni Labs",
+            "https://shulni.dev/learn/",
+            "cargo xtask check --strict && srx hub verify --snapshot snapshot.json --root root.json",
+            "<div class=\"panel\"><h3>Explicit Effects</h3><p>Every I/O, arena, and secret boundary is declared statically before C11 or WASI emission.</p></div>\
+<div class=\"panel\"><h3>Signed .sn Packages</h3><p>Discover and audit packages offline via <code>market.shulni.dev</code> and <code>hub.shulni.dev</code>.</p></div>\
+<div class=\"panel\"><h3>Zero Stored Secrets</h3><p>Static portal ships 0 B JS, 0 B WASM, zero cookies, and strict <code>connect-src 'none'</code>.</p></div>",
+        ),
+        HubBrand::Prangri => (
+            "PRANGRI UI WORKBENCH · STRANGLERSEAM & 0 HZ IDLE",
+            "Prangri App Workbench",
+            "Origin-isolated companion portal for the Prangri (pn) display-IR workbench, 44-state CVD proofs, and 6-screen native/web runtime.",
+            "Open Prangri Arcade",
+            "https://prangri.dev/play/",
+            "cargo run --release -p pn-site -- check --repo .",
+            "<div class=\"panel\"><h3>One Shulni Core</h3><p>Render desktop, web, mobile, tablet, TV, and 512 MiB ARM targets behind StranglerSeam.</p></div>\
+<div class=\"panel\"><h3>Signed UI Kits</h3><p>Browse verified themes and display-IR packs via <code>market.prangri.dev</code> and <code>hub.prangri.dev</code>.</p></div>\
+<div class=\"panel\"><h3>Zero Stored Secrets</h3><p>Static portal ships 0 B JS, 0 B WASM, zero cookies, and strict <code>connect-src 'none'</code>.</p></div>",
+        ),
+    };
+    let body = format!(
+        "<section class=\"hero\">\n\
+<div class=\"eyebrow\">{eyebrow}</div>\n\
+<h1>{headline}</h1>\n\
+<p class=\"lead\">{lead}</p>\n\
+<div class=\"btn-row\">\
+<a class=\"btn btn-primary\" href=\"{drills_url}\" rel=\"noopener noreferrer\">{drills_label}</a>\
+<a class=\"btn\" href=\"{}\">{name} Marketplace</a>\
+<a class=\"btn\" href=\"{}\">{name} Hub</a>\
+<a class=\"btn\" href=\"{}\">{name} Website</a>\
+</div>\n\
+<div class=\"kpi-strip\">\
+<div class=\"kpi\"><strong>0 B JS</strong><span>App Portal</span></div>\
+<div class=\"kpi\"><strong>v{}</strong><span>TUF Root</span></div>\
+<div class=\"kpi\"><strong>{}</strong><span>Signed Items</span></div>\
+<div class=\"kpi\"><strong>AirgapLocal</strong><span>Default Mode</span></div>\
+</div>\n\
+</section>\n\
+<div class=\"grid-3\">{cards}</div>\n\
+<div class=\"panel\"><strong>Local CLI Quickstart</strong><p>Run verification and workspace checks locally with zero cloud dependency:</p>\
+<pre><code>{}</code></pre></div>",
+        brand.market_url(),
+        brand.hub_url(),
+        brand.website_url(),
+        root.version,
+        snapshot.manifest_envelopes.len(),
+        escape_html(quickstart),
+    );
+    let title = format!("{name} App");
+    let desc = format!(
+        "Origin-isolated companion portal for {name} (0 B JS, zero cookies, linked to {name} Hub and Marketplace)."
+    );
+    render_foundry_page(&FoundryPage {
+        brand,
+        mode: SiteMode::App,
+        title: &title,
+        description: &desc,
+        canonical: brand.app_url(),
+        css_href: "style.css",
+        body_html: &body,
+        pill_label: "App · 0 B JS",
+        pill_ok: false,
+    })
+}
+
+fn render_404_html(brand: HubBrand, mode: SiteMode) -> String {
+    let origin = brand.origin_url(mode);
+    let name = brand.display_name();
+    let body = format!(
+        "<section class=\"hero\">\n\
+<div class=\"eyebrow\">HTTP 404 &middot; NOT FOUND</div>\n\
+<h1>Page not found on {name}</h1>\n\
+<p class=\"lead\">The requested path does not exist on this static origin. Use the links below to return to a verified surface.</p>\n\
+<div class=\"btn-row\">\
+<a class=\"btn btn-primary\" href=\"{origin}\">Return Home</a>\
+<a class=\"btn\" href=\"{}\">{name} Hub</a>\
+<a class=\"btn\" href=\"{}\">{name} Marketplace</a>\
+<a class=\"btn\" href=\"{}\">{name} App</a>\
+</div>\n\
+</section>",
+        brand.hub_url(),
+        brand.market_url(),
+        brand.app_url(),
+    );
+    render_foundry_page(&FoundryPage {
+        brand,
+        mode,
+        title: &format!("404 Not Found — {name}"),
+        description: &format!("Requested page was not found on {origin}."),
+        canonical: origin,
+        css_href: "/style.css",
+        body_html: &body,
+        pill_label: "404 · 0 B JS",
+        pill_ok: false,
+    })
+}
+
+fn render_robots_txt(origin: &str) -> String {
+    format!("User-agent: *\nAllow: /\nSitemap: {origin}sitemap.xml\n")
+}
+
+fn render_sitemap_xml(
+    brand: HubBrand,
+    mode: SiteMode,
+    marketplace: Option<&GeneratedMarketplace>,
+) -> String {
+    let origin = brand.origin_url(mode);
+    let mut urls = vec![origin.to_owned()];
+    if let Some(mp) = marketplace {
+        match mode {
+            SiteMode::Hub => {
+                urls.push(format!("{origin}marketplace/"));
+                for shard in &mp.shards {
+                    urls.push(format!("{origin}marketplace/{}/", shard.shard.shard_id));
+                }
+            }
+            SiteMode::Market => {
+                for shard in &mp.shards {
+                    urls.push(format!("{origin}{}/", shard.shard.shard_id));
+                }
+            }
+            SiteMode::App => {}
+        }
+    }
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
+    );
+    for u in urls {
+        xml.push_str(&format!("  <url><loc>{}</loc></url>\n", escape_html(&u)));
+    }
+    xml.push_str("</urlset>\n");
+    xml
+}
+
+fn render_llms_txt(brand: HubBrand, mode: SiteMode, snapshot: &StaticHubSnapshot) -> String {
+    let name = brand.display_name();
+    let origin = brand.origin_url(mode);
+    let mode_label = match mode {
+        SiteMode::Hub => "Hub Catalog",
+        SiteMode::Market => "Marketplace",
+        SiteMode::App => "App Portal",
+    };
+    format!(
+        "# {name} {mode_label}\n\n\
+> Origin: {origin}\n\
+> Runtime: 0 B JS, 0 B WASM, zero cookies, connect-src 'none', AirgapLocal default.\n\
+> Signed manifests: {}\n\n\
+## Machine Endpoints\n\
+- [root.json]({origin}root.json)\n\
+- [snapshot.json]({origin}snapshot.json)\n\
+- [index.json]({origin}index.json)\n\
+- [sitemap.xml]({origin}sitemap.xml)\n\
+- [robots.txt]({origin}robots.txt)\n\n\
+## Offline Verification\n\
+- Verify: `srx hub verify --snapshot snapshot.json --root root.json`\n\
+- Search: `srx hub search --snapshot snapshot.json --root root.json --query term`\n\n\
+## Sharbh Trinity Origins\n\
+- [Sharbh Website](https://sharbh.dev/)\n\
+- [Sharbh Hub](https://hub.sharbh.dev/)\n\
+- [Sharbh Marketplace](https://market.sharbh.dev/)\n\
+- [Sharbh App](https://app.sharbh.dev/)\n\
+- [Shulni Website](https://shulni.dev/)\n\
+- [Shulni Hub](https://hub.shulni.dev/)\n\
+- [Shulni Marketplace](https://market.shulni.dev/)\n\
+- [Shulni App](https://app.shulni.dev/)\n\
+- [Prangri Website](https://prangri.dev/)\n\
+- [Prangri Hub](https://hub.prangri.dev/)\n\
+- [Prangri Marketplace](https://market.prangri.dev/)\n\
+- [Prangri App](https://app.prangri.dev/)\n",
+        snapshot.manifest_envelopes.len()
+    )
 }
 
 /// Emits `root.json`, `snapshot.json`, `index.json`, `index.html`, `style.css`, and `_headers`.
@@ -197,8 +383,14 @@ pub fn emit_static_site_dir(
                 detail: "market mode requires generated marketplace output".to_owned(),
             }
         })?,
+        SiteMode::App => render_branded_app_html(root, snapshot, brand),
     };
     let css = render_static_css(brand);
+    let origin = brand.origin_url(mode);
+    let not_found_html = render_404_html(brand, mode);
+    let robots_txt = render_robots_txt(origin);
+    let sitemap_xml = render_sitemap_xml(brand, mode, marketplace);
+    let llms_txt = render_llms_txt(brand, mode, snapshot);
 
     fs::create_dir_all(out_dir).map_err(|e| HubError::InvalidMetadata {
         detail: format!("mkdir {}: {e}", out_dir.display()),
@@ -217,6 +409,26 @@ pub fn emit_static_site_dir(
     fs::write(out_dir.join("index.html"), html.as_bytes()).map_err(|e| {
         HubError::InvalidMetadata {
             detail: format!("write index.html: {e}"),
+        }
+    })?;
+    fs::write(out_dir.join("404.html"), not_found_html.as_bytes()).map_err(|e| {
+        HubError::InvalidMetadata {
+            detail: format!("write 404.html: {e}"),
+        }
+    })?;
+    fs::write(out_dir.join("robots.txt"), robots_txt.as_bytes()).map_err(|e| {
+        HubError::InvalidMetadata {
+            detail: format!("write robots.txt: {e}"),
+        }
+    })?;
+    fs::write(out_dir.join("sitemap.xml"), sitemap_xml.as_bytes()).map_err(|e| {
+        HubError::InvalidMetadata {
+            detail: format!("write sitemap.xml: {e}"),
+        }
+    })?;
+    fs::write(out_dir.join("llms.txt"), llms_txt.as_bytes()).map_err(|e| {
+        HubError::InvalidMetadata {
+            detail: format!("write llms.txt: {e}"),
         }
     })?;
     fs::write(out_dir.join("style.css"), css.as_bytes()).map_err(|e| {
@@ -283,6 +495,16 @@ pub fn emit_static_site_dir(
                             detail: format!("write {}/index.html: {e}", shard.shard.shard_id),
                         },
                     )?;
+                }
+            }
+            SiteMode::App => {
+                for shard in &mp.shards {
+                    let shard_json_path = shards_dir.join(format!("{}.json", shard.shard.shard_id));
+                    fs::write(&shard_json_path, &shard.json_bytes).map_err(|e| {
+                        HubError::InvalidMetadata {
+                            detail: format!("write {}: {e}", shard_json_path.display()),
+                        }
+                    })?;
                 }
             }
         }

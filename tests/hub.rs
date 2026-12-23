@@ -1107,6 +1107,18 @@ fn cli_trinity_brands_and_market_root_layout_enforce_zero_js_invariants() {
             "Prangri Marketplace",
             "https://hub.prangri.dev/",
         ),
+        (
+            "shulni",
+            "app",
+            "Shulni App Workbench",
+            "https://market.shulni.dev/",
+        ),
+        (
+            "prangri",
+            "app",
+            "Prangri App Workbench",
+            "https://market.prangri.dev/",
+        ),
     ] {
         let out_dir = base.join(format!("{brand}-{mode}"));
         let pub_out = std::process::Command::new(bin)
@@ -1144,15 +1156,55 @@ fn cli_trinity_brands_and_market_root_layout_enforce_zero_js_invariants() {
             index_html.contains(expected_link),
             "{brand}/{mode}: {index_html}"
         );
-        let lower = index_html.to_ascii_lowercase();
-        assert!(!lower.contains("<script"));
-        assert!(!lower.contains("style="));
-        assert!(!lower.contains("type=\"search\""));
+        assert!(index_html.contains("<header class=\"site-header\">"));
+        assert!(index_html.contains("class=\"cvd-toggle\""));
+        assert!(index_html.contains("<footer class=\"site-footer\">"));
+        assert!(index_html.contains("<link rel=\"canonical\""));
+        assert!(index_html.contains("<meta name=\"description\""));
+        for origin in [
+            "https://sharbh.dev/",
+            "https://hub.sharbh.dev/",
+            "https://market.sharbh.dev/",
+            "https://app.sharbh.dev/",
+            "https://shulni.dev/",
+            "https://hub.shulni.dev/",
+            "https://market.shulni.dev/",
+            "https://app.shulni.dev/",
+            "https://prangri.dev/",
+            "https://hub.prangri.dev/",
+            "https://market.prangri.dev/",
+            "https://app.prangri.dev/",
+        ] {
+            assert!(
+                index_html.contains(origin),
+                "{brand}/{mode} missing footer origin {origin}"
+            );
+        }
+        let not_found_html = std::fs::read_to_string(out_dir.join("404.html"))
+            .unwrap_or_else(|e| panic!("read 404.html: {e}"));
+        let robots_txt = std::fs::read_to_string(out_dir.join("robots.txt"))
+            .unwrap_or_else(|e| panic!("read robots.txt: {e}"));
+        assert!(robots_txt.contains("Sitemap:"));
+        let sitemap_xml = std::fs::read_to_string(out_dir.join("sitemap.xml"))
+            .unwrap_or_else(|e| panic!("read sitemap.xml: {e}"));
+        assert!(sitemap_xml.contains("<urlset"));
+        let llms_txt = std::fs::read_to_string(out_dir.join("llms.txt"))
+            .unwrap_or_else(|e| panic!("read llms.txt: {e}"));
+        assert!(llms_txt.contains("https://app.sharbh.dev/"));
+        assert!(llms_txt.contains("https://app.shulni.dev/"));
+        assert!(llms_txt.contains("https://app.prangri.dev/"));
+
+        for html_check in [&index_html, &not_found_html] {
+            let lower = html_check.to_ascii_lowercase();
+            assert!(!lower.contains("<script"));
+            assert!(!lower.contains("style="));
+            assert!(!lower.contains("type=\"search\""));
+        }
 
         if mode == "market" {
             assert!(out_dir.join("wasi_plugin-p0").join("index.html").is_file());
             assert!(!out_dir.join("marketplace").exists());
-        } else {
+        } else if mode == "hub" {
             assert!(out_dir.join("marketplace").join("index.html").is_file());
             assert!(
                 out_dir

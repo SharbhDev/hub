@@ -80,11 +80,35 @@ impl HubBrand {
         }
     }
 
+    pub const fn app_url(self) -> &'static str {
+        match self {
+            Self::Sharbh => "https://app.sharbh.dev/",
+            Self::Shulni => "https://app.shulni.dev/",
+            Self::Prangri => "https://app.prangri.dev/",
+        }
+    }
+
+    pub const fn repo_url(self) -> &'static str {
+        match self {
+            Self::Sharbh => "https://github.com/SharbhDev/sharbh",
+            Self::Shulni => "https://github.com/SharbhDev/shulni",
+            Self::Prangri => "https://github.com/SharbhDev/prangri",
+        }
+    }
+
+    pub const fn origin_url(self, mode: SiteMode) -> &'static str {
+        match mode {
+            SiteMode::Hub => self.hub_url(),
+            SiteMode::Market => self.market_url(),
+            SiteMode::App => self.app_url(),
+        }
+    }
+
     pub const fn accent_hex(self) -> &'static str {
         match self {
-            Self::Sharbh => "#c98a1c",
-            Self::Shulni => "#4c8bf5",
-            Self::Prangri => "#2e9e5b",
+            Self::Sharbh => "#EA580C",
+            Self::Shulni => "#10B981",
+            Self::Prangri => "#ED9C0A",
         }
     }
 }
@@ -94,6 +118,7 @@ impl HubBrand {
 pub enum SiteMode {
     Hub,
     Market,
+    App,
 }
 
 impl SiteMode {
@@ -101,55 +126,10 @@ impl SiteMode {
         match raw.trim().to_ascii_lowercase().as_str() {
             "hub" => Some(Self::Hub),
             "market" => Some(Self::Market),
+            "app" => Some(Self::App),
             _ => None,
         }
     }
-}
-
-fn render_trinity_nav(brand: HubBrand, mode: SiteMode) -> String {
-    let mut links = vec![format!(
-        "<a href=\"{}\">{} Website</a>",
-        brand.website_url(),
-        brand.display_name()
-    )];
-    match mode {
-        SiteMode::Hub => {
-            links.push(format!(
-                "<a href=\"{}\">{} Marketplace</a>",
-                brand.market_url(),
-                brand.display_name()
-            ));
-            for other in HubBrand::ALL {
-                if other != brand {
-                    links.push(format!(
-                        "<a href=\"{}\">{} Hub</a>",
-                        other.hub_url(),
-                        other.display_name()
-                    ));
-                }
-            }
-        }
-        SiteMode::Market => {
-            links.push(format!(
-                "<a href=\"{}\">{} Hub</a>",
-                brand.hub_url(),
-                brand.display_name()
-            ));
-            for other in HubBrand::ALL {
-                if other != brand {
-                    links.push(format!(
-                        "<a href=\"{}\">{} Marketplace</a>",
-                        other.market_url(),
-                        other.display_name()
-                    ));
-                }
-            }
-        }
-    }
-    format!(
-        "<footer class=\"meta\"><nav class=\"nav\" aria-label=\"Sharbh Trinity\">{}</nav></footer>\n",
-        links.join(" | ")
-    )
 }
 
 const fn default_active_status() -> HubListingStatus {
@@ -364,7 +344,7 @@ fn render_shard_html(
         String::new()
     };
 
-    let (css_href, breadcrumb_html) = match mode {
+    let (css_href, breadcrumb_html, canonical) = match mode {
         SiteMode::Hub => (
             "../../style.css",
             format!(
@@ -372,8 +352,9 @@ fn render_shard_html(
                 brand.display_name(),
                 escape_html(&shard.shard_id)
             ),
+            format!("{}marketplace/{}/", brand.hub_url(), shard.shard_id),
         ),
-        SiteMode::Market => (
+        SiteMode::Market | SiteMode::App => (
             "../style.css",
             format!(
                 "<a href=\"{}\">{} Hub</a> / <a href=\"../index.html\">Marketplace</a> / <span>{}</span>",
@@ -381,29 +362,52 @@ fn render_shard_html(
                 brand.display_name(),
                 escape_html(&shard.shard_id)
             ),
+            format!("{}{}/", brand.market_url(), shard.shard_id),
         ),
     };
-    let footer_nav = render_trinity_nav(brand, mode);
-
-    format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
-<title>{} Marketplace - {}</title>\n\
-<link rel=\"stylesheet\" href=\"{css_href}\">\n</head>\n<body>\n\
-<nav class=\"nav\">{breadcrumb_html}</nav>\n\
+    let body = format!(
+        "<p class=\"breadcrumb\">{breadcrumb_html}</p>\n\
+<section class=\"hero\">\n\
+<div class=\"eyebrow\">{} MARKETPLACE SHARD &middot; 0 B JS</div>\n\
 <h1>{} <span class=\"badge\">page {}/{}</span></h1>\n\
-<p class=\"meta\">Tap: <code>{}</code> | Root v{root_version} | Snapshot v{snapshot_version} | CRL epoch {revocation_epoch} | Visible: {visible_count}{tomb_note} | 0 B JS</p>\n\
-<p>Search offline from the CLI:</p>\n\
-<pre><code>srx hub search --snapshot snapshot.json --root root.json --class {} --query term</code></pre>\n\
-{pager}{items}{pager}{footer_nav}</body>\n</html>\n",
-        brand.display_name(),
-        escape_html(&shard.shard_id),
+<p class=\"lead\">Static signed display shard verified offline against the {name} Hub DSSE snapshot.</p>\n\
+<div class=\"kpi-strip\">\
+<div class=\"kpi\"><strong>{visible_count}</strong><span>Visible</span></div>\
+<div class=\"kpi\"><strong>v{root_version}</strong><span>TUF Root</span></div>\
+<div class=\"kpi\"><strong>v{snapshot_version}</strong><span>Snapshot</span></div>\
+<div class=\"kpi\"><strong>{revocation_epoch}</strong><span>CRL Epoch</span></div>\
+</div>\n\
+</section>\n\
+<div class=\"panel\"><strong>Offline CLI Search</strong><p>Verify this shard locally before installing{tomb_note}:</p>\
+<pre><code>srx hub search --snapshot snapshot.json --root root.json --class {} --query term</code></pre></div>\n\
+{pager}{items}{pager}",
+        brand.display_name().to_ascii_uppercase(),
         escape_html(&shard.facet),
         shard.page + 1,
         shard.total_pages,
-        escape_html(tap_id),
         escape_html(&shard.facet),
-    )
+        name = brand.display_name(),
+    );
+    let _ = tap_id;
+    let title = format!("{} Marketplace — {}", brand.display_name(), shard.shard_id);
+    let desc = format!(
+        "{} zero-JS signed catalog shard '{}' (page {}/{}).",
+        brand.display_name(),
+        shard.shard_id,
+        shard.page + 1,
+        shard.total_pages
+    );
+    crate::ui::render_foundry_page(&crate::ui::FoundryPage {
+        brand,
+        mode,
+        title: &title,
+        description: &desc,
+        canonical: &canonical,
+        css_href,
+        body_html: &body,
+        pill_label: "Market · 0 B JS",
+        pill_ok: true,
+    })
 }
 
 fn render_marketplace_index_html(
@@ -451,43 +455,74 @@ fn render_marketplace_index_html(
         );
     }
 
-    let (css_href, breadcrumb_html) = match mode {
+    let (css_href, breadcrumb_html, canonical) = match mode {
         SiteMode::Hub => (
             "../style.css",
             format!(
                 "<a href=\"../index.html\">{} Hub</a> / <span>Marketplace</span>",
                 brand.display_name()
             ),
+            format!("{}marketplace/", brand.hub_url()),
         ),
-        SiteMode::Market => (
+        SiteMode::Market | SiteMode::App => (
             "style.css",
             format!(
                 "<a href=\"{}\">{} Hub</a> / <span>Marketplace</span>",
                 brand.hub_url(),
                 brand.display_name()
             ),
+            brand.market_url().to_owned(),
         ),
     };
-    let footer_nav = render_trinity_nav(brand, mode);
-
-    format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
-<title>{} Marketplace</title>\n\
-<link rel=\"stylesheet\" href=\"{css_href}\">\n</head>\n<body>\n\
-<nav class=\"nav\">{breadcrumb_html}</nav>\n\
+    let body = format!(
+        "<p class=\"breadcrumb\">{breadcrumb_html}</p>\n\
+<section class=\"hero\">\n\
+<div class=\"eyebrow\">{} ZERO-JS CATALOG DISCOVERY &middot; TAP {tap_upper}</div>\n\
 <h1>{} Marketplace</h1>\n\
-<p class=\"meta\">Tap: <code>{}</code> | Root v{root_version} | Snapshot v{snapshot_version} | CRL epoch {revocation_epoch} | Shards: {} | 0 B JS</p>\n\
-<p>Verify shards offline against the signed snapshot:</p>\n\
-<pre><code>srx hub search --snapshot snapshot.json --root root.json --query term</code></pre>\n\
-<h2>Facets</h2>\n\
-<table>\n<thead><tr><th>Facet</th><th>Pages</th><th>Visible</th><th>Total</th><th>Offline Search</th></tr></thead>\n<tbody>\n{facet_cards}</tbody>\n</table>\n\
-{footer_nav}</body>\n</html>\n",
+<p class=\"lead\">Static, signed catalog discovery over DSSE v1 Ed25519 snapshots. Zero JavaScript, zero WebAssembly, zero cookies, and AirgapLocal verification by default.</p>\n\
+<div class=\"btn-row\">\
+<a class=\"btn btn-primary\" href=\"{}\">Open {} Hub</a>\
+<a class=\"btn\" href=\"{}\">{} Website</a>\
+<a class=\"btn\" href=\"{}\">{} App</a>\
+</div>\n\
+<div class=\"kpi-strip\">\
+<div class=\"kpi\"><strong>{}</strong><span>Display Shards</span></div>\
+<div class=\"kpi\"><strong>v{root_version}</strong><span>TUF Root</span></div>\
+<div class=\"kpi\"><strong>v{snapshot_version}</strong><span>Snapshot</span></div>\
+<div class=\"kpi\"><strong>{revocation_epoch}</strong><span>CRL Epoch</span></div>\
+</div>\n\
+</section>\n\
+<div class=\"panel\"><strong>Verify and Search Offline</strong><p>Query signed display shards locally with <code>srx</code>:</p>\
+<pre><code>srx hub search --snapshot snapshot.json --root root.json --query term</code></pre></div>\n\
+<h2>Catalog Facets</h2>\n\
+<div class=\"table-scroll\"><table>\n<thead><tr><th>Facet</th><th>Pages</th><th>Visible</th><th>Total</th><th>Offline Search</th></tr></thead>\n<tbody>\n{facet_cards}</tbody>\n</table></div>",
+        brand.display_name().to_ascii_uppercase(),
         brand.display_name(),
+        brand.hub_url(),
         brand.display_name(),
-        escape_html(tap_id),
+        brand.website_url(),
+        brand.display_name(),
+        brand.app_url(),
+        brand.display_name(),
         shards.len(),
-    )
+        tap_upper = escape_html(&tap_id.to_ascii_uppercase()),
+    );
+    let title = format!("{} Marketplace", brand.display_name());
+    let desc = format!(
+        "Zero-JS static signed catalog discovery for {} (Root v{root_version}, Snapshot v{snapshot_version}, CRL epoch {revocation_epoch}).",
+        brand.display_name()
+    );
+    crate::ui::render_foundry_page(&crate::ui::FoundryPage {
+        brand,
+        mode,
+        title: &title,
+        description: &desc,
+        canonical: &canonical,
+        css_href,
+        body_html: &body,
+        pill_label: "Market · 0 B JS",
+        pill_ok: true,
+    })
 }
 
 /// Generates decoupled JSON display shards and `0 B JS` static HTML marketplace pages (`Sharbh`, `Hub`).
