@@ -20,6 +20,10 @@ Multi-gigabyte model weight blobs stay federated on external HTTPS mirrors (Clou
 * **Clean-room SigV4:** Signs R2/S3 `GET` presigned URLs in pure Rust with `HMAC-SHA256` and zero `aws-sdk-s3`.
 * **`WASI 0.3` capability proofs:** Validates WIT world syntax, capability bounds, `Cedar` policy SHA-256 digests, and `.wasm` mirror URLs when `--allow-wasi-plugins` is set.
 
+## Automated Static Build and Cloudflare Pages Deploy
+
+Workflow [.github/workflows/pages.yml](.github/workflows/pages.yml) builds `./dist`, verifies `TUF` + `DSSE` signatures, enforces `snapshot.json <= 2 MiB`, enforces zero `<script>` / inline `style=` tags, checks `default-src 'none'` in `_headers`, and deploys to Cloudflare Pages only on explicit `workflow_dispatch` with `publish_live=true` and `HUB_PAGES_ENABLED=true`. See [catalog/README.md](catalog/README.md) for required secrets.
+
 ## Quick Start
 
 Publish a signed static `< 2 MiB` catalog (`root.json`, `snapshot.json`, `index.json`, `index.html`, `style.css`, and `_headers` with `0 B JS`):
