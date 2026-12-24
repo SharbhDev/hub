@@ -148,6 +148,8 @@ jobs:
             test -f "${out}/404.html"
             test -f "${out}/robots.txt"
             test -f "${out}/sitemap.xml"
+            test -f "${out}/feed.xml"
+            test -f "${out}/mark.svg"
             test -f "${out}/llms.txt"
             if [ "$mode" != "app" ]; then
               ls "${out}/shards/"*.json >/dev/null
@@ -368,6 +370,10 @@ jobs:
               grep -q "Sitemap:" <<< "$robots_body"
               sitemap_body=$(curl -fsSL "${url}sitemap.xml")
               grep -q "<urlset" <<< "$sitemap_body"
+              feed_body=$(curl -fsSL "${url}feed.xml")
+              grep -q "<feed" <<< "$feed_body"
+              mark_body=$(curl -fsSL "${url}mark.svg")
+              grep -q "<svg" <<< "$mark_body"
               llms_body=$(curl -fsSL "${url}llms.txt")
               grep -q "Sharbh Trinity" <<< "$llms_body"
               case "$url" in

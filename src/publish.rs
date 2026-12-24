@@ -6,15 +6,15 @@ use crate::tuf::{
     HUB_MAX_SNAPSHOT_BYTES, HubError, HubManifest, StaticHubSnapshot, TufRootMetadata,
 };
 use crate::ui::{
-    FoundryPage, ICON_ARROW_RIGHT, brand_mark_svg, css_asset_filename, escape_html,
-    render_foundry_css, render_foundry_page, render_terminal_stage,
+    FoundryPage, ICON_ARROW_RIGHT, brand_favicon_svg, brand_mark_svg, css_asset_filename,
+    escape_html, render_foundry_css, render_foundry_page, render_terminal_stage,
 };
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
 
 /// Strict Cloudflare Pages `_headers` enforcing `0 B JS`, `style-src 'self'`, `connect-src 'none'`, and caching.
-pub const HUB_PAGES_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; style-src 'self'; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: DENY\n  Referrer-Policy: no-referrer\n\n/index.html\n  Cache-Control: public, max-age=60, must-revalidate\n\n/marketplace/*\n  Cache-Control: public, max-age=60, must-revalidate\n\n/shards/*\n  Cache-Control: public, max-age=60, must-revalidate\n\n/style.css\n  Cache-Control: public, max-age=3600, must-revalidate\n\n/style-*.css\n  Cache-Control: public, max-age=31536000, immutable\n\n/snapshot.json\n  Cache-Control: public, max-age=60, must-revalidate\n\n/root.json\n  Cache-Control: public, max-age=300, must-revalidate\n\n/objects/*\n  Cache-Control: public, max-age=31536000, immutable\n";
+pub const HUB_PAGES_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: DENY\n  Referrer-Policy: no-referrer\n\n/index.html\n  Cache-Control: public, max-age=60, must-revalidate\n\n/marketplace/*\n  Cache-Control: public, max-age=60, must-revalidate\n\n/shards/*\n  Cache-Control: public, max-age=60, must-revalidate\n\n/style.css\n  Cache-Control: public, max-age=3600, must-revalidate\n\n/style-*.css\n  Cache-Control: public, max-age=31536000, immutable\n\n/mark.svg\n  Cache-Control: public, max-age=86400, must-revalidate\n\n/feed.xml\n  Cache-Control: public, max-age=300, must-revalidate\n\n/snapshot.json\n  Cache-Control: public, max-age=60, must-revalidate\n\n/root.json\n  Cache-Control: public, max-age=300, must-revalidate\n\n/objects/*\n  Cache-Control: public, max-age=31536000, immutable\n";
 
 /// Compact accessible stylesheet with zero external fonts, images, or URLs.
 pub const HUB_STATIC_CSS: &str = ":root{color-scheme:light dark;font-family:system-ui,-apple-system,sans-serif;line-height:1.5}body{margin:2rem auto;max-width:72rem;padding:0 1rem}h1,h2{line-height:1.2}code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9rem}table{border-collapse:collapse;width:100%;margin-top:1rem}th,td{border:1px solid #8886;padding:.5rem;text-align:left;vertical-align:top;word-break:break-word}th{background:#8882}.meta{opacity:.8;font-size:.95rem}.nav,.pager{display:flex;gap:.75rem;align-items:center;flex-wrap:wrap;margin:1rem 0}.badge{display:inline-block;border:1px solid #8886;border-radius:999px;padding:.1rem .5rem;font-size:.78rem;font-weight:600}.badge-ok{border-color:#2e9e5b;color:#2e9e5b}.badge-warn{border-color:#c98a1c;color:#c98a1c}.badge-bad{border-color:#cc3b3b;color:#cc3b3b}details.listing{border:1px solid #8886;border-radius:.5rem;padding:.65rem .9rem;margin:.75rem 0}details.listing:target{border-color:#c98a1c;outline:2px solid #c98a1c66}details.listing summary{cursor:pointer;list-style:none}details.listing summary .anchor{text-decoration:none;opacity:.6;margin-right:.35rem}.meta-grid{display:grid;grid-template-columns:max-content 1fr;gap:.25rem .9rem;margin:.6rem 0}.meta-grid dt{font-weight:600;opacity:.85}.meta-grid dd{margin:0;word-break:break-word}\n";
@@ -430,6 +430,105 @@ fn render_sitemap_xml(
     xml
 }
 
+fn format_rfc3339_utc(secs: i64) -> String {
+    let clamped = secs.max(0);
+    let days = clamped.div_euclid(86_400);
+    let sod = clamped.rem_euclid(86_400);
+    let hour = sod / 3_600;
+    let minute = (sod % 3_600) / 60;
+    let second = sod % 60;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+fn render_atom_feed_xml(
+    brand: HubBrand,
+    mode: SiteMode,
+    root: &TufRootMetadata,
+    snapshot: &StaticHubSnapshot,
+) -> String {
+    let name = brand.display_name();
+    let origin = brand.origin_url(mode);
+    let mode_label = match mode {
+        SiteMode::Hub => "Hub Catalog",
+        SiteMode::Market => "Marketplace",
+        SiteMode::App => "App Portal",
+    };
+    let updated = format_rfc3339_utc(snapshot.generated_utc_secs);
+    let mut xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<feed xmlns=\"http://www.w3.org/2005/Atom\">\n\
+  <id>{}</id>\n\
+  <title>{} {mode_label}</title>\n\
+  <subtitle>Signed DSSE v1 Ed25519 catalog feed (TUF root v{}, 0 B JS).</subtitle>\n\
+  <updated>{updated}</updated>\n\
+  <link href=\"{}feed.xml\" rel=\"self\" type=\"application/atom+xml\"/>\n\
+  <link href=\"{}\" rel=\"alternate\" type=\"text/html\"/>\n",
+        escape_html(origin),
+        escape_html(name),
+        root.version,
+        escape_html(origin),
+        escape_html(origin),
+    );
+    for env in snapshot.manifest_envelopes.values() {
+        let Ok(payload) = decode_base64_bounded(&env.payload, HUB_MAX_SNAPSHOT_BYTES) else {
+            continue;
+        };
+        let Ok(manifest) = serde_json::from_slice::<HubManifest>(&payload) else {
+            continue;
+        };
+        let slug = package_slug(&manifest.id);
+        let entry_url = match mode {
+            SiteMode::Hub => format!("{}marketplace/p/{slug}/", brand.hub_url()),
+            SiteMode::Market | SiteMode::App => format!("{}p/{slug}/", brand.market_url()),
+        };
+        let sha_prefix: String = manifest.sha256.chars().take(16).collect();
+        let entry_id = format!(
+            "urn:srx:{}:{}:{}:{sha_prefix}",
+            brand.slug(),
+            manifest.id,
+            manifest.version
+        );
+        let summary = format!(
+            "class={} license={} size={}B sha256={} install=srx plugin add {}/{}@{}",
+            manifest.class.as_str(),
+            manifest.license_spdx,
+            manifest.byte_size,
+            manifest.sha256,
+            brand.default_tap_id(),
+            manifest.id,
+            manifest.version
+        );
+        xml.push_str(&format!(
+            "  <entry>\n\
+    <id>{}</id>\n\
+    <title>{} v{}</title>\n\
+    <updated>{updated}</updated>\n\
+    <link href=\"{}\" rel=\"alternate\" type=\"text/html\"/>\n\
+    <summary>{}</summary>\n\
+  </entry>\n",
+            escape_html(&entry_id),
+            escape_html(&manifest.id),
+            escape_html(&manifest.version),
+            escape_html(&entry_url),
+            escape_html(&summary),
+        ));
+    }
+    xml.push_str("</feed>\n");
+    xml
+}
+
 fn render_llms_txt(brand: HubBrand, mode: SiteMode, snapshot: &StaticHubSnapshot) -> String {
     let name = brand.display_name();
     let origin = brand.origin_url(mode);
@@ -448,6 +547,7 @@ fn render_llms_txt(brand: HubBrand, mode: SiteMode, snapshot: &StaticHubSnapshot
 - [snapshot.json]({origin}snapshot.json)\n\
 - [index.json]({origin}index.json)\n\
 - [sitemap.xml]({origin}sitemap.xml)\n\
+- [feed.xml]({origin}feed.xml)\n\
 - [robots.txt]({origin}robots.txt)\n\n\
 ## Offline Verification\n\
 - Verify (pinned Trinity root): `srx hub verify --snapshot snapshot.json`\n\
@@ -548,6 +648,8 @@ pub fn emit_static_site_dir(
     let not_found_html = render_404_html(brand, mode);
     let robots_txt = render_robots_txt(origin);
     let sitemap_xml = render_sitemap_xml(brand, mode, marketplace);
+    let feed_xml = render_atom_feed_xml(brand, mode, root, snapshot);
+    let favicon_svg = brand_favicon_svg(brand);
     let llms_txt = render_llms_txt(brand, mode, snapshot);
 
     fs::create_dir_all(out_dir).map_err(|e| HubError::InvalidMetadata {
@@ -582,6 +684,16 @@ pub fn emit_static_site_dir(
     fs::write(out_dir.join("sitemap.xml"), sitemap_xml.as_bytes()).map_err(|e| {
         HubError::InvalidMetadata {
             detail: format!("write sitemap.xml: {e}"),
+        }
+    })?;
+    fs::write(out_dir.join("feed.xml"), feed_xml.as_bytes()).map_err(|e| {
+        HubError::InvalidMetadata {
+            detail: format!("write feed.xml: {e}"),
+        }
+    })?;
+    fs::write(out_dir.join("mark.svg"), favicon_svg.as_bytes()).map_err(|e| {
+        HubError::InvalidMetadata {
+            detail: format!("write mark.svg: {e}"),
         }
     })?;
     fs::write(out_dir.join("llms.txt"), llms_txt.as_bytes()).map_err(|e| {
@@ -696,4 +808,17 @@ pub fn emit_static_site_dir(
         }
     }
     Ok(snap_bytes.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_rfc3339_utc;
+
+    #[test]
+    fn format_rfc3339_utc_handles_epoch_leap_day_and_future_dates() {
+        assert_eq!(format_rfc3339_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_rfc3339_utc(-5), "1970-01-01T00:00:00Z");
+        assert_eq!(format_rfc3339_utc(1_709_164_800), "2024-02-29T00:00:00Z");
+        assert_eq!(format_rfc3339_utc(1_800_000_000), "2027-01-15T08:00:00Z");
+    }
 }

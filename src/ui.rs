@@ -618,13 +618,10 @@ details.listing summary .anchor{{text-decoration:none;color:var(--muted);margin-
     )
 }
 
-/// Sculpted inline SVG brand mark matching `brand/assets/mark.svg` across all 3 Trinity repos.
-/// `id_prefix` prevents gradient ID collisions when rendered in both header and hero.
-pub fn brand_mark_svg(brand: HubBrand, id_prefix: &str, class_name: &str, size: u32) -> String {
+fn brand_mark_inner(brand: HubBrand, id_prefix: &str) -> String {
     match brand {
         HubBrand::Sharbh => format!(
-            "<svg class=\"{class_name}\" viewBox=\"0 0 256 256\" width=\"{size}\" height=\"{size}\" role=\"img\" aria-hidden=\"true\">\
-<defs>\
+            "<defs>\
 <linearGradient id=\"{id_prefix}-bg\" x1=\"0%\" y1=\"0%\" x2=\"0%\" y2=\"100%\"><stop offset=\"0%\" stop-color=\"#161D29\"/><stop offset=\"100%\" stop-color=\"#070A0F\"/></linearGradient>\
 <linearGradient id=\"{id_prefix}-rim\" x1=\"0%\" y1=\"0%\" x2=\"0%\" y2=\"100%\"><stop offset=\"0%\" stop-color=\"#64748B\" stop-opacity=\".65\"/><stop offset=\"35%\" stop-color=\"#30363D\" stop-opacity=\".7\"/><stop offset=\"100%\" stop-color=\"#1E293B\" stop-opacity=\".5\"/></linearGradient>\
 <radialGradient id=\"{id_prefix}-gl\" cx=\"35%\" cy=\"46%\" r=\"48%\"><stop offset=\"0%\" stop-color=\"#16A34A\" stop-opacity=\".22\"/><stop offset=\"100%\" stop-color=\"#070A0F\" stop-opacity=\"0\"/></radialGradient>\
@@ -648,11 +645,10 @@ pub fn brand_mark_svg(brand: HubBrand, id_prefix: &str, class_name: &str, size: 
 <path d=\"M124 114 C106 114 96 104 94 86 L92 64 L103 82 C104 98 111 106 124 106 Z\"/>\
 <path d=\"M132 114 C150 114 160 104 162 86 L164 64 L153 82 C152 98 145 106 132 106 Z\"/>\
 <rect x=\"119\" y=\"106\" width=\"18\" height=\"6\" rx=\"3\"/></g>\
-<path d=\"M100 134 C104 154 114 165 128 165 C142 165 152 154 156 134 C155 158 144 173 128 173 C112 173 101 158 100 134 Z\" fill=\"#FFFFFF\"/></svg>"
+<path d=\"M100 134 C104 154 114 165 128 165 C142 165 152 154 156 134 C155 158 144 173 128 173 C112 173 101 158 100 134 Z\" fill=\"#FFFFFF\"/>"
         ),
         HubBrand::Shulni => format!(
-            "<svg class=\"{class_name}\" viewBox=\"0 0 256 256\" width=\"{size}\" height=\"{size}\" role=\"img\" aria-hidden=\"true\">\
-<defs>\
+            "<defs>\
 <linearGradient id=\"{id_prefix}-bg\" x1=\"0%\" y1=\"0%\" x2=\"0%\" y2=\"100%\"><stop offset=\"0%\" stop-color=\"#0B241A\"/><stop offset=\"100%\" stop-color=\"#05130D\"/></linearGradient>\
 <linearGradient id=\"{id_prefix}-rim\" x1=\"0%\" y1=\"0%\" x2=\"0%\" y2=\"100%\"><stop offset=\"0%\" stop-color=\"#6EE7B7\" stop-opacity=\".72\"/><stop offset=\"50%\" stop-color=\"#047857\" stop-opacity=\".75\"/><stop offset=\"100%\" stop-color=\"#0B241A\" stop-opacity=\".65\"/></linearGradient>\
 <radialGradient id=\"{id_prefix}-gl\" cx=\"50%\" cy=\"48%\" r=\"46%\"><stop offset=\"0%\" stop-color=\"#10B981\" stop-opacity=\".24\"/><stop offset=\"100%\" stop-color=\"#05130D\" stop-opacity=\"0\"/></radialGradient>\
@@ -665,11 +661,10 @@ pub fn brand_mark_svg(brand: HubBrand, id_prefix: &str, class_name: &str, size: 
 <g fill=\"url(#{id_prefix}-w)\"><path d=\"M126 142 C100 120 76 96 58 68 C70 108 92 138 120 158 Z\"/><path d=\"M124 166 C98 152 78 134 66 114 C78 144 98 168 124 180 Z\" opacity=\".90\"/></g>\
 <g fill=\"url(#{id_prefix}-st)\"><path d=\"M148 34 L158 68 L151.5 64 L151.5 198 L148 218 L144.5 198 L144.5 64 L138 68 Z\"/>\
 <path d=\"M152 114 C172 114 184 102 186 82 L188 58 L175 78 C174 96 166 106 152 106 Z\"/><rect x=\"137\" y=\"106\" width=\"22\" height=\"6\" rx=\"3\"/></g>\
-<path d=\"M116 134 C120 156 132 169 148 169 C164 169 176 156 180 134 C179 160 166 177 148 177 C130 177 117 160 116 134 Z\" fill=\"#FFFFFF\" stroke=\"#34D399\" stroke-opacity=\".55\" stroke-width=\"1\"/></svg>"
+<path d=\"M116 134 C120 156 132 169 148 169 C164 169 176 156 180 134 C179 160 166 177 148 177 C130 177 117 160 116 134 Z\" fill=\"#FFFFFF\" stroke=\"#34D399\" stroke-opacity=\".55\" stroke-width=\"1\"/>"
         ),
         HubBrand::Prangri => format!(
-            "<svg class=\"{class_name}\" viewBox=\"0 0 256 256\" width=\"{size}\" height=\"{size}\" role=\"img\" aria-hidden=\"true\">\
-<defs>\
+            "<defs>\
 <linearGradient id=\"{id_prefix}-bg\" x1=\"0%\" y1=\"0%\" x2=\"0%\" y2=\"100%\"><stop offset=\"0%\" stop-color=\"#0B2435\"/><stop offset=\"100%\" stop-color=\"#051925\"/></linearGradient>\
 <linearGradient id=\"{id_prefix}-rim\" x1=\"0%\" y1=\"0%\" x2=\"0%\" y2=\"100%\"><stop offset=\"0%\" stop-color=\"#7DD3FC\" stop-opacity=\".72\"/><stop offset=\"50%\" stop-color=\"#1D4ED8\" stop-opacity=\".75\"/><stop offset=\"100%\" stop-color=\"#0B2435\" stop-opacity=\".65\"/></linearGradient>\
 <radialGradient id=\"{id_prefix}-gl\" cx=\"50%\" cy=\"48%\" r=\"46%\"><stop offset=\"0%\" stop-color=\"#38BDF8\" stop-opacity=\".22\"/><stop offset=\"100%\" stop-color=\"#051925\" stop-opacity=\"0\"/></radialGradient>\
@@ -685,9 +680,26 @@ pub fn brand_mark_svg(brand: HubBrand, id_prefix: &str, class_name: &str, size: 
 <path d=\"M108 36 L136 52 L130 92 L108 112 L86 92 L80 52 Z\"/><rect x=\"97\" y=\"114\" width=\"22\" height=\"6\" rx=\"3\"/></g>\
 <path d=\"M108 46 L127 57 L122.5 87 L108 101 L93.5 87 L89 57 Z\" fill=\"#051925\"/>\
 <path d=\"M108 58 L118 73 L108 88 L98 73 Z\" fill=\"url(#{id_prefix}-sp)\"/>\
-<path d=\"M76 134 C80 156 92 169 108 169 C124 169 136 156 140 134 C139 160 126 177 108 177 C90 177 77 160 76 134 Z\" fill=\"#FFFFFF\"/></svg>"
+<path d=\"M76 134 C80 156 92 169 108 169 C124 169 136 156 140 134 C139 160 126 177 108 177 C90 177 77 160 76 134 Z\" fill=\"#FFFFFF\"/>"
         ),
     }
+}
+
+/// Sculpted inline SVG brand mark matching `brand/assets/mark.svg` across all 3 Trinity repos.
+/// `id_prefix` prevents gradient ID collisions when rendered in both header and hero.
+pub fn brand_mark_svg(brand: HubBrand, id_prefix: &str, class_name: &str, size: u32) -> String {
+    format!(
+        "<svg class=\"{class_name}\" viewBox=\"0 0 256 256\" width=\"{size}\" height=\"{size}\" role=\"img\" aria-hidden=\"true\">{}</svg>",
+        brand_mark_inner(brand, id_prefix),
+    )
+}
+
+/// Standalone XML-valid SVG brand favicon emitted at `/mark.svg`.
+pub fn brand_favicon_svg(brand: HubBrand) -> String {
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 256 256\" width=\"256\" height=\"256\">{}</svg>\n",
+        brand_mark_inner(brand, "fav"),
+    )
 }
 
 /// Renders an inline icon chip for skill, Cedar policy, and WASI plugin cards.
@@ -831,6 +843,12 @@ pub fn render_foundry_page(page: &FoundryPage<'_>) -> String {
 <meta property=\"og:description\" content=\"{}\">\n\
 <meta property=\"og:url\" content=\"{}\">\n\
 <meta property=\"og:type\" content=\"website\">\n\
+<meta property=\"og:image\" content=\"{}assets/brand/social-banner.jpg\">\n\
+<meta property=\"og:image:width\" content=\"1200\">\n\
+<meta property=\"og:image:height\" content=\"630\">\n\
+<meta name=\"twitter:card\" content=\"summary_large_image\">\n\
+<link rel=\"icon\" type=\"image/svg+xml\" href=\"/mark.svg\">\n\
+<link rel=\"alternate\" type=\"application/atom+xml\" title=\"{name} Signed Catalog Feed\" href=\"/feed.xml\">\n\
 <link rel=\"stylesheet\" href=\"{}\">\n\
 </head>\n<body>\n\
 <a class=\"skip-link\" href=\"#content\">Skip to content</a>\n\
@@ -888,7 +906,8 @@ pub fn render_foundry_page(page: &FoundryPage<'_>) -> String {
 <li><a href=\"/index.json\">index.json</a></li>\
 <li><a href=\"/llms.txt\">llms.txt</a></li>\
 <li><a href=\"/sitemap.xml\">sitemap.xml</a></li>\
-<li><a href=\"/robots.txt\">robots.txt</a></li>\
+<li><a href=\"/feed.xml\">feed.xml</a></li>\
+<li><a href=\"/robots.txt\">robots.txt</a></li>\\
 <li><a href=\"{}\" rel=\"noopener noreferrer\">GitHub Source</a></li>\
 </ul></div>\n\
 </div><div class=\"footer-bottom\"><div class=\"footer-inner\">\
@@ -903,6 +922,7 @@ pub fn render_foundry_page(page: &FoundryPage<'_>) -> String {
         escape_html(page.title),
         escape_html(page.description),
         escape_html(page.canonical),
+        page.brand.website_url(),
         escape_html(page.css_href),
         page.brand.origin_url(page.mode),
         escape_html(page.pill_label),

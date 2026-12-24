@@ -1230,6 +1230,20 @@ fn cli_trinity_brands_and_market_root_layout_enforce_zero_js_invariants() {
         let sitemap_xml = std::fs::read_to_string(out_dir.join("sitemap.xml"))
             .unwrap_or_else(|e| panic!("read sitemap.xml: {e}"));
         assert!(sitemap_xml.contains("<urlset"));
+        let feed_xml = std::fs::read_to_string(out_dir.join("feed.xml"))
+            .unwrap_or_else(|e| panic!("read feed.xml: {e}"));
+        assert!(feed_xml.contains("<feed xmlns=\"http://www.w3.org/2005/Atom\""));
+        assert!(feed_xml.contains("<entry>"));
+        assert!(feed_xml.contains("/p/"));
+        let mark_svg = std::fs::read_to_string(out_dir.join("mark.svg"))
+            .unwrap_or_else(|e| panic!("read mark.svg: {e}"));
+        assert!(mark_svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
+        assert!(!mark_svg.to_ascii_lowercase().contains("<script"));
+        assert!(index_html.contains("rel=\"icon\""));
+        assert!(index_html.contains("href=\"/mark.svg\""));
+        assert!(index_html.contains("rel=\"alternate\" type=\"application/atom+xml\""));
+        assert!(index_html.contains("property=\"og:image\""));
+        assert!(index_html.contains("name=\"twitter:card\""));
         let llms_txt = std::fs::read_to_string(out_dir.join("llms.txt"))
             .unwrap_or_else(|e| panic!("read llms.txt: {e}"));
         assert!(llms_txt.contains("https://app.sharbh.dev/"));
@@ -1293,6 +1307,7 @@ fn cli_trinity_brands_and_market_root_layout_enforce_zero_js_invariants() {
         let headers = std::fs::read_to_string(out_dir.join("_headers"))
             .unwrap_or_else(|e| panic!("read _headers: {e}"));
         assert!(headers.contains("default-src 'none'"));
+        assert!(headers.contains("img-src 'self'"));
         assert!(headers.contains("connect-src 'none'"));
     }
 
