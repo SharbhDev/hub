@@ -4,6 +4,7 @@
 //! Pure-Rust `Apache-2.0` static `TUF` + `DSSE` catalog and SigV4 presigner for Sharbh Hub (`ADR-0014`).
 
 pub mod dsse;
+pub mod manifest;
 pub mod marketplace;
 pub mod nx;
 pub mod ops;

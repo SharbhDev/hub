@@ -1,6 +1,7 @@
 //! File-based catalog publisher and env-only R2 SigV4 presigner for `srx-hub` operators.
 
 use crate::dsse::TufRoleDelegation;
+use crate::manifest::validate_manifest_contents;
 use crate::marketplace::{
     CatalogListingMeta, HubBrand, PackageSourcePreview, SiteMode,
     build_marketplace_shards_with_previews_and_fonts,
@@ -973,21 +974,9 @@ pub fn verify_catalog_artifacts(
                 ),
             });
         }
-        for mirror in &manifest.mirrors {
-            if !mirror.url.starts_with("https://")
-                || mirror
-                    .url
-                    .chars()
-                    .any(|c| c.is_whitespace() || c.is_control())
-            {
-                return Err(HubOpsError::Parse {
-                    detail: format!(
-                        "manifest '{}' has non-HTTPS or malformed mirror URL '{}'",
-                        manifest.id, mirror.url
-                    ),
-                });
-            }
-        }
+        validate_manifest_contents(manifest).map_err(|e| HubOpsError::Parse {
+            detail: e.to_string(),
+        })?;
         if let Some(ext) = local_artifact_ext(manifest.class) {
             let art_path = artifacts_dir.join(format!("{}{ext}", manifest.id));
             let art_meta = check_no_symlink(&art_path)?;

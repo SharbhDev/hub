@@ -4,6 +4,7 @@ use crate::dsse::{
     DsseError, HubDsseEnvelope, TufRoleDelegation, decode_hex_32, is_unsafe_text,
     sign_dsse_envelope, verify_dsse_threshold,
 };
+use crate::manifest::validate_manifest_contents;
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -366,6 +367,8 @@ pub enum HubError {
     WasiPluginDisabled { id: String },
     #[error("invalid WASI 0.3 capability proof for '{id}': {detail}")]
     InvalidWasiCapabilityProof { id: String, detail: String },
+    #[error("invalid manifest '{id}': {detail}")]
+    InvalidManifest { id: String, detail: String },
 }
 
 /// Computes lowercase SHA-256 hex digest.
@@ -384,12 +387,18 @@ pub(crate) fn is_invisible_format(ch: char) -> bool {
     matches!(
         ch,
         '\u{00AD}'
+            | '\u{034F}'
             | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{2029}'
             | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2069}'
+            | '\u{2060}'..='\u{206F}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -956,6 +965,7 @@ pub fn verify_static_hub_snapshot(
             }
             validate_wasi_manifest(&manifest)?;
         }
+        validate_manifest_contents(&manifest)?;
         manifests.insert(id, manifest);
     }
 
