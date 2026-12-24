@@ -809,7 +809,7 @@ fn marketplace_paginates_105_rows_commits_digests_and_hides_tombstones() {
     assert!(pkg0.html.len() <= HUB_MAX_DISPLAY_SHARD_GZIP_BYTES);
     assert!(
         pkg0.html
-            .contains("srx plugin add hub/skills/pack-001@1.0.0")
+            .contains("srx plugin add hub/skills/pack-001@1.0.0 --egress-tier internet_relay")
     );
     assert!(
         pkg0.html

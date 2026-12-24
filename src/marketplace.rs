@@ -419,7 +419,7 @@ fn render_package_detail_html(
         row.summary.as_str()
     };
     let install_line = match row.install_command() {
-        Some(cmd) => ("tc-dim", format!("$ {cmd}")),
+        Some(cmd) => ("tc-dim", format!("$ {cmd} --egress-tier internet_relay")),
         None => (
             "tc-warn",
             "BLOCKED: install disabled for blocked or tombstoned entry.".to_owned(),
