@@ -988,7 +988,7 @@ fn render_marketplace_index_html(
                     id: "mkt-f3",
                     eyebrow: "03 · Isolate",
                     title: "srx-proxy Pull",
-                    sub: "No ambient env or cookies",
+                    sub: "Zero ambient auth",
                     tone: NxTone::Warn,
                 },
                 NxFlowNode {
@@ -1105,15 +1105,15 @@ fn render_marketplace_index_html(
                 aria_label: "100 percent Ed25519 DSSE signed manifests",
             },
             NxGauge {
-                value: "Airgap",
-                label: "Default Egress Tier",
+                value: "On",
+                label: "AirgapLocal Default",
                 status: "Fail-Closed",
                 pct: 100,
                 tone: NxTone::Info,
                 aria_label: "AirgapLocal default egress tier",
             },
             NxGauge {
-                value: "Strict",
+                value: "100%",
                 label: "CSP connect-src 'none'",
                 status: "Active",
                 pct: 100,

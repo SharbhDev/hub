@@ -799,6 +799,10 @@ fn marketplace_paginates_105_rows_commits_digests_and_hides_tombstones() {
     assert!(mp.index_html.contains("class=\"nx-flow-wrap\""));
     assert!(mp.index_html.contains("class=\"nx-stepper"));
     assert!(mp.index_html.contains("class=\"nx-gauges\""));
+    assert!(mp.index_html.contains(">On<"));
+    assert!(!mp.index_html.contains(">Airgap<"));
+    assert!(!mp.index_html.contains(">Strict<"));
+    assert!(!mp.index_html.contains("href=\"#\""));
     assert!(mp.index_html.contains("name=\"color-scheme\""));
     assert_eq!(mp.index_html.matches("class=\"pkg-card\"").count(), 24);
     assert_eq!(mp.packages.len(), 105);
