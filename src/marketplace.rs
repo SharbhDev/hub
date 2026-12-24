@@ -921,11 +921,15 @@ fn render_marketplace_index_html(
     };
 
     let css_href = format!("/{}", crate::ui::css_asset_filename(brand));
-    let hero_mark = crate::ui::brand_mark_svg(brand, "hero", "hero-mark", 64);
+    let hero_mark = crate::ui::brand_mark_img("hero-mark", 64);
+    let brand_slug = brand.slug();
     let term_stage = crate::ui::render_terminal_stage(
         &format!("srx hub · {}", brand.display_name()),
         &[
-            ("tc-dim", "$ srx hub verify --snapshot snapshot.json"),
+            (
+                "tc-dim",
+                &format!("$ srx hub sync --brand {brand_slug} --egress-tier internet_relay"),
+            ),
             (
                 "tc-ok",
                 &format!(
@@ -934,11 +938,9 @@ fn render_marketplace_index_html(
             ),
             (
                 "tc-info",
-                &format!(
-                    "$ srx hub search --snapshot snapshot.json --query {}",
-                    brand.slug()
-                ),
+                &format!("$ srx hub search --brand {brand_slug} --query {brand_slug}"),
             ),
+            ("tc-dim", "$ srx hub verify --snapshot snapshot.json"),
         ],
     );
     let (breadcrumb_html, canonical) = match mode {
@@ -957,6 +959,223 @@ fn render_marketplace_index_html(
             ),
             brand.market_url().to_owned(),
         ),
+    };
+    let nx_sections = {
+        use crate::nx::{
+            NxAccordionItem, NxBadge, NxFlow, NxFlowNode, NxGauge, NxIslandCta, NxStep, NxStepper,
+            NxTone, render_accordion, render_flow, render_gauges, render_island_cta,
+            render_stepper,
+        };
+        let flow = render_flow(&NxFlow {
+            id: "mkt-flow",
+            aria_label: "Zero-trust package verification pipeline",
+            nodes: &[
+                NxFlowNode {
+                    id: "mkt-f1",
+                    eyebrow: "01 · Fetch",
+                    title: "Signed Catalog",
+                    sub: "snapshot.json + shards",
+                    tone: NxTone::Info,
+                },
+                NxFlowNode {
+                    id: "mkt-f2",
+                    eyebrow: "02 · Verify",
+                    title: "TUF + DSSE v1",
+                    sub: "Ed25519 root-1 offline",
+                    tone: NxTone::Ok,
+                },
+                NxFlowNode {
+                    id: "mkt-f3",
+                    eyebrow: "03 · Isolate",
+                    title: "srx-proxy Pull",
+                    sub: "No ambient env or cookies",
+                    tone: NxTone::Warn,
+                },
+                NxFlowNode {
+                    id: "mkt-f4",
+                    eyebrow: "04 · Seal",
+                    title: "0400 CAS + CRL",
+                    sub: "BLAKE3 + Fresh tap pin",
+                    tone: NxTone::Accent,
+                },
+            ],
+        });
+        let sync_cmd = format!("srx hub sync --brand {brand_slug} --egress-tier internet_relay");
+        let search_cmd = format!("srx hub search --brand {brand_slug} --query {brand_slug}");
+        let install_cmd = match brand {
+            HubBrand::Sharbh => {
+                "srx plugin add hub/themes/aranya@0.0.1 --egress-tier internet_relay"
+            }
+            HubBrand::Shulni => {
+                "srx plugin add shulni/skills/shulni-c11-audit@0.0.1 --egress-tier internet_relay"
+            }
+            HubBrand::Prangri => {
+                "srx plugin add prangri/policies-cedar/airgap-default@0.0.1 --egress-tier internet_relay"
+            }
+        };
+        let stepper = render_stepper(&NxStepper {
+            id: "mkt-lifecycle",
+            aria_label: "Package sync, search, install, and audit lifecycle",
+            steps: &[
+                NxStep {
+                    label: "Sync",
+                    eyebrow: "Step 01 · Per-Tap Cache",
+                    title: "Sync signed snapshot to local cache",
+                    body: "Fetch snapshot.json through isolated srx-proxy and verify against the compiled-in Trinity Ed25519 TUF root.",
+                    code: Some(&sync_cmd),
+                    badges: &[
+                        NxBadge {
+                            label: "Ed25519",
+                            tone: NxTone::Ok,
+                        },
+                        NxBadge {
+                            label: "0400 Cache",
+                            tone: NxTone::Info,
+                        },
+                    ],
+                },
+                NxStep {
+                    label: "Search",
+                    eyebrow: "Step 02 · Offline Discovery",
+                    title: "Search cached manifests with zero flags",
+                    body: "Query themes, skills, Cedar policy packs, and eval smoke suites completely offline with copyable coordinates.",
+                    code: Some(&search_cmd),
+                    badges: &[
+                        NxBadge {
+                            label: "AirgapLocal",
+                            tone: NxTone::Ok,
+                        },
+                        NxBadge {
+                            label: "Zero Flags",
+                            tone: NxTone::Accent,
+                        },
+                    ],
+                },
+                NxStep {
+                    label: "Install",
+                    eyebrow: "Step 03 · Verified CAS",
+                    title: "Verify digests and persist tap CRL state",
+                    body: "Download the signed artifact, verify exact SHA-256 and byte length, validate assets, and record Fresh CRL metadata.",
+                    code: Some(install_cmd),
+                    badges: &[
+                        NxBadge {
+                            label: "Dormant First",
+                            tone: NxTone::Warn,
+                        },
+                        NxBadge {
+                            label: "CRL Fresh",
+                            tone: NxTone::Ok,
+                        },
+                    ],
+                },
+                NxStep {
+                    label: "Audit",
+                    eyebrow: "Step 04 · Doctor Gate",
+                    title: "Confirm CAS integrity and zero stale CRLs",
+                    body: "Inspect installed packages, bound tap versions, and BLAKE3 CAS digests directly inside srx-kernel.db.",
+                    code: Some("srx plugin tap list --json && srx doctor --json"),
+                    badges: &[
+                        NxBadge {
+                            label: "BLAKE3 CAS",
+                            tone: NxTone::Info,
+                        },
+                        NxBadge {
+                            label: "Rollback Guard",
+                            tone: NxTone::Accent,
+                        },
+                    ],
+                },
+            ],
+        });
+        let gauges = render_gauges(&[
+            NxGauge {
+                value: "0 B",
+                label: "Client JS & WASM",
+                status: "Measured",
+                pct: 100,
+                tone: NxTone::Ok,
+                aria_label: "0 bytes JavaScript and WebAssembly",
+            },
+            NxGauge {
+                value: "100%",
+                label: "Ed25519 DSSE Signed",
+                status: "Enforced",
+                pct: 100,
+                tone: NxTone::Ok,
+                aria_label: "100 percent Ed25519 DSSE signed manifests",
+            },
+            NxGauge {
+                value: "Airgap",
+                label: "Default Egress Tier",
+                status: "Fail-Closed",
+                pct: 100,
+                tone: NxTone::Info,
+                aria_label: "AirgapLocal default egress tier",
+            },
+            NxGauge {
+                value: "Strict",
+                label: "CSP connect-src 'none'",
+                status: "Active",
+                pct: 100,
+                tone: NxTone::Accent,
+                aria_label: "Strict CSP connect-src none active",
+            },
+        ]);
+        let faq = render_accordion(
+            "mkt-faq",
+            &[
+                NxAccordionItem {
+                    question: "How does AirgapLocal verification work offline?",
+                    answer: "Every snapshot and manifest is verified offline against the compiled-in Trinity Ed25519 TUF root-1 before any artifact enters the local 0400 CAS.",
+                    open: true,
+                },
+                NxAccordionItem {
+                    question: "Can I pin a custom private TUF root?",
+                    answer: "Yes. Pass --root root.json on srx hub verify, srx hub sync, srx hub search, or srx plugin add to bind a private organizational tap.",
+                    open: false,
+                },
+                NxAccordionItem {
+                    question: "How does instant facet filtering work with 0 B JS?",
+                    answer: "Radio inputs paired with CSS :has() selectors toggle visible package cards in the browser compositor with zero script execution.",
+                    open: false,
+                },
+                NxAccordionItem {
+                    question: "Which SPDX licenses are permitted in the catalog?",
+                    answer: "Only permissive licenses pass srx-hub catalog-check (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unlicense, CC0-1.0, and LLVM exception).",
+                    open: false,
+                },
+            ],
+        );
+        let cta = render_island_cta(&NxIslandCta {
+            eyebrow: "Sharbh Trinity Ecosystem",
+            title: &format!("Verify, browse, and build across {}", brand.display_name()),
+            body: "Every origin shares the exact same zero-JS Foundry design system, Morph Fidelity FX controls, and strict CSP posture.",
+            primary_href: brand.hub_url(),
+            primary_label: &format!("Open {} Hub", brand.display_name()),
+            secondary_href: Some(brand.website_url()),
+            secondary_label: Some(&format!("{} Website", brand.display_name())),
+            badges: &[
+                NxBadge {
+                    label: "0 B JS",
+                    tone: NxTone::Ok,
+                },
+                NxBadge {
+                    label: "TUF + DSSE v1",
+                    tone: NxTone::Info,
+                },
+                NxBadge {
+                    label: "Apache-2.0",
+                    tone: NxTone::Accent,
+                },
+            ],
+        });
+        format!(
+            "<div class=\"nx-section\"><div class=\"section-head\"><div><h2>Zero-Trust Verification Pipeline</h2><p>Cryptographic chain from signed static catalog to sealed local CAS.</p></div></div>{flow}</div>\n\
+<div class=\"nx-section\"><div class=\"section-head\"><div><h2>Four-Step CLI Workflow</h2><p>Zero-config commands using the compiled-in Trinity Ed25519 TUF root.</p></div></div>{stepper}</div>\n\
+<div class=\"nx-section\"><div class=\"section-head\"><div><h2>Security &amp; Budget Posture</h2><p>Measured build invariants across every Trinity Hub and Marketplace origin.</p></div></div>{gauges}</div>\n\
+<div class=\"nx-section\"><div class=\"section-head\"><div><h2>Frequently Asked Questions</h2><p>Offline verification, private taps, zero-JS filters, and licensing rules.</p></div></div>{faq}</div>\n\
+<div class=\"nx-section\">{cta}</div>"
+        )
     };
     let body = format!(
         "<p class=\"breadcrumb\">{breadcrumb_html}</p>\n\
@@ -979,7 +1198,8 @@ fn render_marketplace_index_html(
 <div class=\"rail-cell\"><span class=\"rail-num\">{revocation_epoch}</span><span class=\"rail-lbl\">CRL Epoch</span></div>\
 </div></section>\n\
 {catalog_section}<div class=\"section-head\"><div><h2>Catalog Facets</h2><p>Direct links to paginated, offline-verifiable display shards.</p></div></div>\n\
-<div class=\"table-scroll\"><table>\n<thead><tr><th>Facet</th><th>Pages</th><th>Visible</th><th>Total</th><th>Offline Search</th></tr></thead>\n<tbody>\n{facet_cards}</tbody>\n</table></div>",
+<div class=\"table-scroll\"><table>\n<thead><tr><th>Facet</th><th>Pages</th><th>Visible</th><th>Total</th><th>Offline Search</th></tr></thead>\n<tbody>\n{facet_cards}</tbody>\n</table></div>\n\
+{nx_sections}",
         brand.display_name(),
         brand.hub_url(),
         brand.display_name(),

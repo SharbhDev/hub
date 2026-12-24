@@ -4,6 +4,23 @@
 use crate::marketplace::{HubBrand, SiteMode};
 use crate::tuf::sha256_hex_lower;
 
+const NX_CSS: &str = include_str!("../assets/nx.css");
+
+const fn brand_showcase_url(brand: HubBrand) -> &'static str {
+    match brand {
+        HubBrand::Sharbh => "https://sharbh.dev/showcase/",
+        HubBrand::Shulni => "https://shulni.dev/brand/",
+        HubBrand::Prangri => "https://prangri.dev/brand/",
+    }
+}
+
+/// Renders an inline `<img>` referencing `/mark.svg` matching the three parent sites.
+pub fn brand_mark_img(class_name: &str, size: u32) -> String {
+    format!(
+        "<img class=\"{class_name}\" src=\"/mark.svg\" alt=\"\" width=\"{size}\" height=\"{size}\">"
+    )
+}
+
 /// Escapes untrusted text for safe inclusion in HTML elements and attributes.
 pub fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -269,7 +286,7 @@ pub fn css_asset_filename(brand: HubBrand) -> String {
 pub fn render_foundry_css(brand: HubBrand) -> String {
     let p = palette(brand);
     let accent = brand.accent_hex();
-    format!(
+    let mut css = format!(
         "@property --srx-beam{{syntax:'<angle>';inherits:false;initial-value:0deg}}\n\
 @keyframes orbit-beam{{to{{--srx-beam:360deg}}}}\n\
 @keyframes pulse-beacon{{0%,100%{{box-shadow:0 0 0 0 rgba(74,222,128,.55);opacity:1}}50%{{box-shadow:0 0 0 7px rgba(74,222,128,0);opacity:.78}}}}\n\
@@ -288,8 +305,18 @@ pub fn render_foundry_css(brand: HubBrand) -> String {
 --ease:cubic-bezier(.22,1,.36,1);\
 --spring:linear(0,0.015,0.06,0.24,0.56,0.88,1.04,1.07,1.04,1.01,0.996,1);\
 --r-xs:4px;--r-sm:8px;--r-md:12px;--r-lg:20px;--pill:999px;\
+--srx-r-xs:4px;--srx-r-sm:8px;--srx-r-md:12px;--srx-r-lg:20px;--srx-r-pill:999px;\
 --sans:\"SF Pro Display\",\"Segoe UI Variable\",system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;\
---mono:ui-monospace,\"SF Mono\",\"JetBrains Mono\",SFMono-Regular,Menlo,Monaco,Consolas,monospace}}\n\
+--mono:ui-monospace,\"SF Mono\",\"JetBrains Mono\",SFMono-Regular,Menlo,Monaco,Consolas,monospace;\
+--nx-bg:var(--bg);--nx-band:var(--band);--nx-panel:var(--panel);--nx-elevated:var(--elev);\
+--nx-ink:var(--ink);--nx-prose:var(--prose);--nx-muted:var(--muted);\
+--nx-border:var(--bd);--nx-border-strong:var(--bd-hi);--nx-specular:var(--spec);\
+--nx-accent:var(--ac);--nx-accent-hi:var(--ac-hi);--nx-accent-ink:var(--ac-ink);--nx-accent-soft:var(--ac-soft);\
+--nx-ok:var(--ok);--nx-ok-soft:var(--ok-soft);--nx-warn:var(--warn);--nx-warn-soft:var(--warn-soft);\
+--nx-danger:var(--bad);--nx-danger-soft:var(--bad-soft);--nx-info:var(--info);--nx-info-soft:var(--info-soft);\
+--nx-focus:var(--focus);--nx-r-sm:var(--srx-r-sm);--nx-r-md:var(--srx-r-md);--nx-r-lg:var(--srx-r-lg);--nx-r-pill:var(--srx-r-pill);\
+--nx-ease:var(--ease);--nx-shadow-md:var(--sh-md);--nx-shadow-lg:var(--sh);--nx-shadow-glow:var(--sh-glow);\
+--nx-font-sans:var(--sans);--nx-font-mono:var(--mono)}}\n\
 :root:has(#theme-light:checked){{color-scheme:light;\
 --bg:{};--band:{};--panel:{};--elev:{};--overlay:{};--hdr:{};\
 --ink:{};--prose:{};--muted:{};--bd:{};--bd-hi:{};--spec:{};--grid:{};\
@@ -320,7 +347,7 @@ img,svg{{max-width:100%;height:auto}}\n\
 a{{color:var(--info);text-underline-offset:3px;transition:color 140ms ease}}\n\
 a:hover{{color:var(--ink);text-decoration-thickness:2px}}\n\
 :focus-visible{{outline:2px solid var(--focus);outline-offset:2px}}\n\
-.sr-only,.theme-radio,.filter-input{{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}}\n\
+.sr-only,.theme-radio,.morph-radio,.filter-input{{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}}\n\
 .skip-link{{position:absolute;left:-9999px;top:0;padding:.6rem 1.1rem;background:var(--ac);color:var(--ac-ink);font-weight:700;z-index:1000}}\n\
 .skip-link:focus{{left:0;top:0}}\n\
 .page-backdrop{{position:fixed;inset:0;pointer-events:none;z-index:-1;overflow:hidden;\
@@ -526,6 +553,54 @@ details.listing summary .anchor{{text-decoration:none;color:var(--muted);margin-
 .footer-bottom{{border-top:1px solid var(--bd)}}\n\
 .footer-inner{{padding-block:1rem;display:flex;flex-wrap:wrap;justify-content:space-between;gap:.6rem;font-size:.8rem;color:var(--muted)}}\n\
 .nowrap{{white-space:nowrap}}\n\
+.morph-trigger{{display:inline-flex;align-items:center;justify-content:center;gap:.34rem;height:36px;padding:0 .66rem;border-radius:var(--srx-r-pill);border:1px solid var(--bd);background:var(--panel);color:var(--muted);font-family:var(--mono);font-size:.72rem;font-weight:700;cursor:pointer;white-space:nowrap;transition:background-color 140ms ease,color 140ms ease,border-color 140ms ease}}\n\
+.morph-trigger:hover{{color:var(--ink);border-color:var(--bd-hi);background:var(--elev)}}\n\
+.morph-trigger-dot{{width:6px;height:6px;border-radius:50%;background:var(--ac);flex-shrink:0}}\n\
+.morph-trigger-val{{color:var(--ink)}}\n\
+:root:has(#morph-auto:checked) .morph-trigger-val::after{{content:\"Auto\"}}\n\
+:root:has(#morph-f0:checked) .morph-trigger-val::after{{content:\"F0\"}}\n\
+:root:has(#morph-f1:checked) .morph-trigger-val::after{{content:\"F1\"}}\n\
+:root:has(#morph-f2:checked) .morph-trigger-val::after{{content:\"F2\"}}\n\
+:root:has(#morph-f3:checked) .morph-trigger-val::after{{content:\"F3\"}}\n\
+:root:has(#morph-f4:checked) .morph-trigger-val::after{{content:\"F4\"}}\n\
+.morph-popover{{width:min(360px,calc(100vw - 24px));margin:auto;padding:1rem 1.05rem;border:1px solid var(--bd-hi);border-radius:var(--srx-r-lg);background:var(--panel);color:var(--ink);box-shadow:var(--sh)}}\n\
+.morph-popover::backdrop{{background:rgba(0,0,0,.45)}}\n\
+.morph-slider{{position:relative;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));align-items:center;height:40px;padding:4px;border-radius:var(--srx-r-pill);border:1px solid var(--bd);background:var(--band)}}\n\
+.morph-thumb{{position:absolute;top:4px;bottom:4px;left:4px;width:calc((100% - 8px)/6);border-radius:var(--srx-r-pill);background:var(--cta-bg);pointer-events:none;transition:transform 180ms var(--ease)}}\n\
+:root:has(#morph-auto:checked) .morph-thumb{{transform:translateX(0%)}}\n\
+:root:has(#morph-f0:checked) .morph-thumb{{transform:translateX(100%)}}\n\
+:root:has(#morph-f1:checked) .morph-thumb{{transform:translateX(200%)}}\n\
+:root:has(#morph-f2:checked) .morph-thumb{{transform:translateX(300%)}}\n\
+:root:has(#morph-f3:checked) .morph-thumb{{transform:translateX(400%)}}\n\
+:root:has(#morph-f4:checked) .morph-thumb{{transform:translateX(500%)}}\n\
+.morph-opt{{position:relative;z-index:1;display:inline-flex;align-items:center;justify-content:center;height:30px;border-radius:var(--srx-r-pill);background:transparent;font-family:var(--mono);font-size:.72rem;font-weight:700;color:var(--muted);cursor:pointer;white-space:nowrap;transition:color 140ms ease}}\n\
+.morph-opt:hover{{color:var(--ink)}}\n\
+:root:has(#morph-auto:checked) .morph-opt[for=\"morph-auto\"],:root:has(#morph-f0:checked) .morph-opt[for=\"morph-f0\"],:root:has(#morph-f1:checked) .morph-opt[for=\"morph-f1\"],:root:has(#morph-f2:checked) .morph-opt[for=\"morph-f2\"],:root:has(#morph-f3:checked) .morph-opt[for=\"morph-f3\"],:root:has(#morph-f4:checked) .morph-opt[for=\"morph-f4\"]{{color:var(--cta-ink)}}\n\
+:root:has(#morph-auto:focus-visible) .morph-opt[for=\"morph-auto\"],:root:has(#morph-f0:focus-visible) .morph-opt[for=\"morph-f0\"],:root:has(#morph-f1:focus-visible) .morph-opt[for=\"morph-f1\"],:root:has(#morph-f2:focus-visible) .morph-opt[for=\"morph-f2\"],:root:has(#morph-f3:focus-visible) .morph-opt[for=\"morph-f3\"],:root:has(#morph-f4:focus-visible) .morph-opt[for=\"morph-f4\"]{{outline:2px solid var(--focus);outline-offset:2px}}\n\
+.morph-caption{{margin:.7rem 0 0;font-size:.8rem;line-height:1.45;color:var(--muted)}}\n\
+.morph-cap{{display:none}}\n\
+:root:has(#morph-auto:checked) .morph-cap--auto,:root:has(#morph-f0:checked) .morph-cap--f0,:root:has(#morph-f1:checked) .morph-cap--f1,:root:has(#morph-f2:checked) .morph-cap--f2,:root:has(#morph-f3:checked) .morph-cap--f3,:root:has(#morph-f4:checked) .morph-cap--f4{{display:inline}}\n\
+.morph-pop-link{{display:inline-block;margin-top:.75rem;font-size:.82rem;font-weight:650;color:var(--ac-hi);text-decoration:none}}\n\
+.morph-pop-link:hover{{text-decoration:underline}}\n\
+:root:has(#morph-f0:checked){{--r-xs:0px;--r-sm:0px;--r-md:0px;--r-lg:0px;--pill:0px;--srx-r-xs:0px;--srx-r-sm:0px;--srx-r-md:0px;--srx-r-lg:0px;--srx-r-pill:0px}}\n\
+:root:has(#morph-f0:checked) *,:root:has(#morph-f0:checked) *::before,:root:has(#morph-f0:checked) *::after{{animation:none!important;transition:none!important}}\n\
+:root:has(#morph-f0:checked) body,:root:has(#morph-f0:checked) h1,:root:has(#morph-f0:checked) h2,:root:has(#morph-f0:checked) h3,:root:has(#morph-f0:checked) .btn,:root:has(#morph-f0:checked) .nav-primary a,:root:has(#morph-f0:checked) .status-pill{{font-family:var(--mono)}}\n\
+:root:has(#morph-f0:checked) .gradient-text{{background:none;-webkit-background-clip:border-box;background-clip:border-box;-webkit-text-fill-color:currentColor;color:var(--ink)}}\n\
+:root:has(#morph-f0:checked) .page-backdrop,:root:has(#morph-f0:checked) .read-progress,:root:has(#morph-f0:checked) .forge-beam::before{{display:none;animation:none}}\n\
+:root:has(#morph-f0:checked) .site-header{{border-bottom:2px solid var(--bd-hi)}}\n\
+:root:has(#morph-f0:checked) .pkg-card,:root:has(#morph-f0:checked) .panel,:root:has(#morph-f0:checked) .nx-bento-card,:root:has(#morph-f0:checked) .nx-stepper,:root:has(#morph-f0:checked) .nx-compare,:root:has(#morph-f0:checked) .nx-gauge-card,:root:has(#morph-f0:checked) .nx-island{{background:var(--bg);border:1px dashed var(--bd-hi);box-shadow:none}}\n\
+:root:has(#morph-f0:checked) .btn-primary{{box-shadow:none;border:1px solid var(--ac)}}\n\
+:root:has(#morph-f0:checked) .morph-trigger-dot{{border-radius:0;background:var(--muted)}}\n\
+:root:has(#morph-f1:checked){{--r-sm:2px;--r-md:3px;--r-lg:4px;--pill:4px;--srx-r-sm:2px;--srx-r-md:3px;--srx-r-lg:4px;--srx-r-pill:4px}}\n\
+:root:has(#morph-f1:checked) .gradient-text{{background:none;-webkit-background-clip:border-box;background-clip:border-box;-webkit-text-fill-color:currentColor;color:var(--ink)}}\n\
+:root:has(#morph-f1:checked) .page-backdrop,:root:has(#morph-f1:checked) .read-progress,:root:has(#morph-f1:checked) .forge-beam::before{{display:none;animation:none}}\n\
+:root:has(#morph-f1:checked) .pkg-card,:root:has(#morph-f1:checked) .panel,:root:has(#morph-f1:checked) .nx-bento-card,:root:has(#morph-f1:checked) .nx-stepper,:root:has(#morph-f1:checked) .nx-compare,:root:has(#morph-f1:checked) .nx-gauge-card,:root:has(#morph-f1:checked) .nx-island{{background:var(--band);border:1px solid var(--bd);box-shadow:none}}\n\
+:root:has(#morph-f2:checked) .page-backdrop::before,:root:has(#morph-f2:checked) .forge-beam::before{{display:none;animation:none}}\n\
+:root:has(#morph-f2:checked) .pkg-card,:root:has(#morph-f2:checked) .panel,:root:has(#morph-f2:checked) .nx-bento-card,:root:has(#morph-f2:checked) .nx-stepper,:root:has(#morph-f2:checked) .nx-compare,:root:has(#morph-f2:checked) .nx-gauge-card,:root:has(#morph-f2:checked) .nx-island{{background:var(--panel);border:1px solid var(--bd-hi);box-shadow:none}}\n\
+:root:has(#morph-f3:checked) .page-backdrop::before{{opacity:.55}}\n\
+:root:has(#morph-f3:checked) .forge-beam::before{{opacity:.55;animation:none}}\n\
+:root:has(#morph-f4:checked) .page-backdrop::before{{opacity:1;height:880px;filter:saturate(165%) brightness(1.18)}}\n\
+@supports(backdrop-filter:blur(1px)){{:root:has(#morph-f4:checked) .site-header{{-webkit-backdrop-filter:blur(24px) saturate(190%);backdrop-filter:blur(24px) saturate(190%);background:color-mix(in srgb,var(--hdr) 92%,transparent)}}:root:has(#morph-f4:checked) .pkg-card,:root:has(#morph-f4:checked) .panel,:root:has(#morph-f4:checked) .nx-bento-card,:root:has(#morph-f4:checked) .nx-stepper,:root:has(#morph-f4:checked) .nx-compare,:root:has(#morph-f4:checked) .nx-gauge-card,:root:has(#morph-f4:checked) .nx-island{{-webkit-backdrop-filter:blur(14px) saturate(150%);backdrop-filter:blur(14px) saturate(150%)}}}}\n\
 @media(max-width:560px){{.mode-switch,.cvd-toggle:not(.mobile-cvd-btn),.nav-pill-hide{{display:none}}.meta-grid{{grid-template-columns:1fr}}}}\n",
         // Dark variables
         p.d_canvas,
@@ -616,7 +691,10 @@ details.listing summary .anchor{{text-decoration:none;color:var(--muted);margin-
         p.l_warn,
         p.l_fail,
         p.l_info,
-    )
+    );
+    css.push('\n');
+    css.push_str(NX_CSS);
+    css
 }
 
 fn brand_mark_inner(brand: HubBrand, id_prefix: &str) -> String {
@@ -794,7 +872,8 @@ pub fn render_foundry_page(page: &FoundryPage<'_>) -> String {
     let p = palette(page.brand);
     let name = page.brand.display_name();
     let upper = name.to_ascii_uppercase();
-    let mark = brand_mark_svg(page.brand, "hdr", "brand-mark", 30);
+    let mark = brand_mark_img("brand-mark", 30);
+    let showcase_url = brand_showcase_url(page.brand);
     let pill_cls = if page.pill_ok {
         "status-pill status-pill--accent nav-pill-hide"
     } else {
@@ -837,11 +916,13 @@ pub fn render_foundry_page(page: &FoundryPage<'_>) -> String {
         "<!doctype html>\n<html lang=\"en\">\n<head>\n\
 <meta charset=\"utf-8\">\n\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
+<meta name=\"color-scheme\" content=\"dark light\">\n\
 <meta name=\"theme-color\" media=\"(prefers-color-scheme: dark)\" content=\"{}\">\n\
 <meta name=\"theme-color\" media=\"(prefers-color-scheme: light)\" content=\"{}\">\n\
 <title>{}</title>\n\
 <meta name=\"description\" content=\"{}\">\n\
 <link rel=\"canonical\" href=\"{}\">\n\
+<meta property=\"og:site_name\" content=\"{name}\">\n\
 <meta property=\"og:title\" content=\"{}\">\n\
 <meta property=\"og:description\" content=\"{}\">\n\
 <meta property=\"og:url\" content=\"{}\">\n\
@@ -849,21 +930,30 @@ pub fn render_foundry_page(page: &FoundryPage<'_>) -> String {
 <meta property=\"og:image\" content=\"{}assets/brand/social-banner.jpg\">\n\
 <meta property=\"og:image:width\" content=\"1200\">\n\
 <meta property=\"og:image:height\" content=\"630\">\n\
+<meta property=\"og:image:alt\" content=\"{}\">\n\
 <meta name=\"twitter:card\" content=\"summary_large_image\">\n\
+<meta name=\"twitter:image\" content=\"{}assets/brand/social-banner.jpg\">\n\
 <link rel=\"icon\" type=\"image/svg+xml\" href=\"/mark.svg\">\n\
 <link rel=\"alternate\" type=\"application/atom+xml\" title=\"{name} Signed Catalog Feed\" href=\"/feed.xml\">\n\
 <link rel=\"stylesheet\" href=\"{}\">\n\
-</head>\n<body>\n\
+</head>\n<body class=\"surface-flagship\">\n\
 <a class=\"skip-link\" href=\"#content\">Skip to content</a>\n\
 <input class=\"theme-radio\" type=\"radio\" name=\"hub-theme\" id=\"theme-light\">\
 <input class=\"theme-radio\" type=\"radio\" name=\"hub-theme\" id=\"theme-auto\" checked>\
 <input class=\"theme-radio\" type=\"radio\" name=\"hub-theme\" id=\"theme-dark\">\
 <input class=\"theme-radio\" type=\"checkbox\" id=\"cvd-safe\">\n\
+<input class=\"morph-radio\" type=\"radio\" name=\"hub-morph\" id=\"morph-auto\" checked>\
+<input class=\"morph-radio\" type=\"radio\" name=\"hub-morph\" id=\"morph-f0\">\
+<input class=\"morph-radio\" type=\"radio\" name=\"hub-morph\" id=\"morph-f1\">\
+<input class=\"morph-radio\" type=\"radio\" name=\"hub-morph\" id=\"morph-f2\">\
+<input class=\"morph-radio\" type=\"radio\" name=\"hub-morph\" id=\"morph-f3\">\
+<input class=\"morph-radio\" type=\"radio\" name=\"hub-morph\" id=\"morph-f4\">\n\
 <div class=\"page-backdrop\" aria-hidden=\"true\"></div>\n\
 <header class=\"site-header\"><div class=\"header-inner\">\n\
 <a class=\"brand-link\" href=\"{}\">{mark}<span>{upper}</span><span class=\"{pill_cls}\">{}</span></a>\n\
 <nav class=\"nav-primary\" aria-label=\"Primary\">{nav_links}</nav>\n\
 <div class=\"nav-actions\">\n\
+<button type=\"button\" class=\"morph-trigger\" popovertarget=\"morph-popover\" aria-label=\"Morph fidelity level\"><span class=\"morph-trigger-dot\" aria-hidden=\"true\"></span><span>FX</span><span class=\"morph-trigger-val\" aria-hidden=\"true\"></span></button>\n\
 <div class=\"mode-switch\" role=\"group\" aria-label=\"Color mode\">\
 <label class=\"mode-opt\" for=\"theme-light\" title=\"Light mode\">{ICON_SUN}<span class=\"sr-only\">Light</span></label>\
 <label class=\"mode-opt\" for=\"theme-auto\" title=\"Follow OS color mode\">{ICON_AUTO}<span class=\"sr-only\">Auto</span></label>\
@@ -883,6 +973,27 @@ pub fn render_foundry_page(page: &FoundryPage<'_>) -> String {
 </div>\n\
 <label class=\"cvd-toggle mobile-cvd-btn\" for=\"cvd-safe\">{ICON_EYE}<span>Colorblind-safe (CVD)</span></label>\n\
 </nav>\n\
+<div id=\"morph-popover\" class=\"morph-popover\" popover=\"auto\" aria-label=\"Morph fidelity level\">\n\
+<div class=\"pop-head\"><strong>Morph Fidelity</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"morph-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
+<div class=\"morph-slider\" role=\"radiogroup\" aria-label=\"Morph fidelity level\">\
+<span class=\"morph-thumb\" aria-hidden=\"true\"></span>\
+<label class=\"morph-opt\" for=\"morph-auto\" title=\"Auto adaptive fidelity\">Auto</label>\
+<label class=\"morph-opt\" for=\"morph-f0\" title=\"F0 Terminal\">F0</label>\
+<label class=\"morph-opt\" for=\"morph-f1\" title=\"F1 Embedded\">F1</label>\
+<label class=\"morph-opt\" for=\"morph-f2\" title=\"F2 Flat\">F2</label>\
+<label class=\"morph-opt\" for=\"morph-f3\" title=\"F3 Balanced\">F3</label>\
+<label class=\"morph-opt\" for=\"morph-f4\" title=\"F4 Full\">F4</label>\
+</div>\n\
+<p class=\"morph-caption\">\
+<span class=\"morph-cap morph-cap--auto\">Auto follows system motion, contrast, and display capabilities.</span>\
+<span class=\"morph-cap morph-cap--f0\">F0 Terminal switches to monospace wireframe with 0 px corners, dashed borders, and zero motion.</span>\
+<span class=\"morph-cap morph-cap--f1\">F1 Embedded keeps static flat panels for low-power devices.</span>\
+<span class=\"morph-cap morph-cap--f2\">F2 Flat disables shadows and glass blur for sharp contrast.</span>\
+<span class=\"morph-cap morph-cap--f3\">F3 Balanced keeps subtle depth with static borders.</span>\
+<span class=\"morph-cap morph-cap--f4\">F4 Full unlocks frosted glass cards, specular highlights, and radiant auras.</span>\
+</p>\n\
+<a class=\"morph-pop-link\" href=\"{showcase_url}\" rel=\"noopener noreferrer\">Open {name} Showcase &rarr;</a>\n\
+</div>\n\
 <main id=\"content\"><div class=\"container\">\n{}\n</div></main>\n\
 <footer class=\"site-footer\"><div class=\"footer-cols\">\n\
 <div class=\"footer-col\"><h4>Sharbh</h4><ul>\
@@ -928,6 +1039,8 @@ pub fn render_foundry_page(page: &FoundryPage<'_>) -> String {
         escape_html(page.title),
         escape_html(page.description),
         escape_html(page.canonical),
+        page.brand.website_url(),
+        escape_html(page.title),
         page.brand.website_url(),
         escape_html(page.css_href),
         page.brand.origin_url(page.mode),

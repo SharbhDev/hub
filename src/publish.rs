@@ -6,7 +6,7 @@ use crate::tuf::{
     HUB_MAX_SNAPSHOT_BYTES, HubError, HubManifest, StaticHubSnapshot, TufRootMetadata,
 };
 use crate::ui::{
-    FoundryPage, ICON_ARROW_RIGHT, brand_favicon_svg, brand_mark_svg, css_asset_filename,
+    FoundryPage, ICON_ARROW_RIGHT, brand_favicon_svg, brand_mark_img, css_asset_filename,
     escape_html, render_foundry_css, render_foundry_page, render_terminal_stage,
 };
 use serde::Serialize;
@@ -69,7 +69,202 @@ pub fn render_branded_hub_html(
 
     let name = brand.display_name();
     let css_href = format!("/{}", css_asset_filename(brand));
-    let hero_mark = brand_mark_svg(brand, "hero", "hero-mark", 64);
+    let hero_mark = brand_mark_img("hero-mark", 64);
+    let hub_nx = {
+        use crate::nx::{
+            NxBadge, NxBentoCard, NxCompare, NxCompareRow, NxFlow, NxFlowNode, NxGauge,
+            NxIslandCta, NxTone, render_bento, render_compare, render_flow, render_gauges,
+            render_island_cta,
+        };
+        let flow = render_flow(&NxFlow {
+            id: "hub-tuf-flow",
+            aria_label: "TUF and DSSE cryptographic verification chain",
+            nodes: &[
+                NxFlowNode {
+                    id: "hub-f1",
+                    eyebrow: "01 · Trust Anchor",
+                    title: "Root v1",
+                    sub: "Pinned Ed25519 keys",
+                    tone: NxTone::Info,
+                },
+                NxFlowNode {
+                    id: "hub-f2",
+                    eyebrow: "02 · Freshness",
+                    title: "Timestamp + CRL",
+                    sub: "Anti-rollback epoch",
+                    tone: NxTone::Ok,
+                },
+                NxFlowNode {
+                    id: "hub-f3",
+                    eyebrow: "03 · Integrity",
+                    title: "Snapshot vN",
+                    sub: "SHA-256 hash bindings",
+                    tone: NxTone::Warn,
+                },
+                NxFlowNode {
+                    id: "hub-f4",
+                    eyebrow: "04 · Delegation",
+                    title: "Per-Class Targets",
+                    sub: "themes · skills · cedar · evals",
+                    tone: NxTone::Accent,
+                },
+            ],
+        });
+        let gauges = render_gauges(&[
+            NxGauge {
+                value: "0 B",
+                label: "Client JS & WASM",
+                status: "Measured",
+                pct: 100,
+                tone: NxTone::Ok,
+                aria_label: "0 bytes JS and WASM",
+            },
+            NxGauge {
+                value: "DSSE v1",
+                label: "Ed25519 Envelopes",
+                status: "Verified",
+                pct: 100,
+                tone: NxTone::Ok,
+                aria_label: "DSSE v1 Ed25519 verified envelopes",
+            },
+            NxGauge {
+                value: "4/4",
+                label: "Class Delegations",
+                status: "Isolated",
+                pct: 100,
+                tone: NxTone::Info,
+                aria_label: "Four isolated class key delegations",
+            },
+            NxGauge {
+                value: "2 MiB",
+                label: "Max Snapshot Cap",
+                status: "Bounded",
+                pct: 100,
+                tone: NxTone::Accent,
+                aria_label: "Bounded 2 MiB maximum snapshot size",
+            },
+        ]);
+        let compare = render_compare(&NxCompare {
+            id: "hub-compare",
+            baseline_name: "Legacy Registry",
+            native_name: &format!("{name} Hub"),
+            rows: &[
+                NxCompareRow {
+                    metric: "Client JavaScript shipped",
+                    baseline_label: "Heavy SPA bundles",
+                    baseline_pct: 90,
+                    native_label: "0 B JS / 0 B WASM",
+                    native_pct: 5,
+                    delta: "-100%",
+                    tone: NxTone::Ok,
+                },
+                NxCompareRow {
+                    metric: "Offline cryptographic proof",
+                    baseline_label: "TLS-only trust",
+                    baseline_pct: 80,
+                    native_label: "TUF + DSSE v1 Ed25519",
+                    native_pct: 100,
+                    delta: "Airgap",
+                    tone: NxTone::Ok,
+                },
+                NxCompareRow {
+                    metric: "Ambient auth / cookies",
+                    baseline_label: "Trackers + tokens",
+                    baseline_pct: 85,
+                    native_label: "Zero cookies · none",
+                    native_pct: 5,
+                    delta: "Zero",
+                    tone: NxTone::Info,
+                },
+                NxCompareRow {
+                    metric: "Cross-class key blast radius",
+                    baseline_label: "Single shared key",
+                    baseline_pct: 95,
+                    native_label: "4 isolated role keys",
+                    native_pct: 25,
+                    delta: "4× scoped",
+                    tone: NxTone::Accent,
+                },
+            ],
+            evidence_summary: Some("Methodology: Protocol properties vs. measured static output"),
+            evidence_body: Some(
+                "0 B JS, 0 B WASM, zero cookies, strict CSP, and 4 isolated Ed25519 target delegations are verified on every SharbhDev/hub CI build.",
+            ),
+        });
+        let bento = render_bento(&[
+            NxBentoCard {
+                span: 4,
+                eyebrow: "Trust Anchor",
+                title: "root.json",
+                body: "Public Ed25519 keys for root, timestamp, snapshot, revocation, and four isolated target classes.",
+                foot: Some("GET /root.json"),
+                href: Some("/root.json"),
+                tone: Some(NxTone::Ok),
+            },
+            NxBentoCard {
+                span: 4,
+                eyebrow: "Signed Envelope",
+                title: "snapshot.json",
+                body: "Bounded (< 2 MiB) DSSE v1 Ed25519 catalog bundle verified offline by srx hub verify.",
+                foot: Some("GET /snapshot.json"),
+                href: Some("/snapshot.json"),
+                tone: Some(NxTone::Info),
+            },
+            NxBentoCard {
+                span: 4,
+                eyebrow: "Syndication",
+                title: "feed.xml",
+                body: "RFC 4287 Atom 1.0 signed catalog feed with exact install coordinates and SHA-256 digests.",
+                foot: Some("GET /feed.xml"),
+                href: Some("/feed.xml"),
+                tone: Some(NxTone::Accent),
+            },
+            NxBentoCard {
+                span: 6,
+                eyebrow: "Catalog UI",
+                title: "Browse Marketplace",
+                body: "Zero-JS instant facet filtering, theme swatches, verified source previews, and copyable install commands.",
+                foot: Some("Open marketplace/"),
+                href: Some("marketplace/"),
+                tone: Some(NxTone::Ok),
+            },
+            NxBentoCard {
+                span: 6,
+                eyebrow: "Machine Index",
+                title: "llms.txt & index.json",
+                body: "Structured discovery index for airgapped tools, mirrors, and automated verification pipelines.",
+                foot: Some("GET /llms.txt"),
+                href: Some("/llms.txt"),
+                tone: Some(NxTone::Info),
+            },
+        ]);
+        let cta = render_island_cta(&NxIslandCta {
+            eyebrow: "Explore the Trinity",
+            title: &format!("Continue to {name} Marketplace or App"),
+            body: "Inspect verified packages visually in the zero-JS Marketplace or jump into the local companion workbench.",
+            primary_href: brand.market_url(),
+            primary_label: &format!("Open {name} Marketplace"),
+            secondary_href: Some(brand.app_url()),
+            secondary_label: Some(&format!("Open {name} App")),
+            badges: &[
+                NxBadge {
+                    label: "SignedManifest",
+                    tone: NxTone::Ok,
+                },
+                NxBadge {
+                    label: "0 B JS",
+                    tone: NxTone::Info,
+                },
+            ],
+        });
+        format!(
+            "<div class=\"nx-section\"><div class=\"section-head\"><div><h2>Cryptographic Trust Chain</h2><p>Every artifact binds back to pinned Ed25519 keys with isolated class delegations.</p></div></div>{flow}</div>\n\
+<div class=\"nx-section\"><div class=\"section-head\"><div><h2>Security Guarantees</h2><p>Verified invariants enforced on every Hub build and release.</p></div></div>{gauges}</div>\n\
+<div class=\"nx-section\"><div class=\"section-head\"><div><h2>Registry Architecture Comparison</h2><p>Static signed verification compared against ambient dynamic registries.</p></div></div>{compare}</div>\n\
+<div class=\"nx-section\"><div class=\"section-head\"><div><h2>Machine Endpoints</h2><p>Direct static artifacts for offline scripts, CI gates, and clients.</p></div></div>{bento}</div>\n\
+<div class=\"nx-section\">{cta}</div>"
+        )
+    };
     let term_stage = render_terminal_stage(
         &format!("srx hub verify · {}", brand.display_name()),
         &[
@@ -113,7 +308,8 @@ pub fn render_branded_hub_html(
 <div class=\"rail-cell\"><span class=\"rail-num\">0 B</span><span class=\"rail-lbl\">JS / WASM</span></div>\
 </div></section>\n\
 <div class=\"section-head\"><div><h2>Signed Artifacts</h2><p>Cryptographically verified entries committed in <code>snapshot.json</code>.</p></div></div>\n\
-<div class=\"table-scroll\"><table>\n<thead><tr><th>ID</th><th>Class</th><th>Version</th><th>License</th><th>SHA-256</th><th>Market</th></tr></thead>\n<tbody>\n{rows}</tbody>\n</table></div>",
+<div class=\"table-scroll\"><table>\n<thead><tr><th>ID</th><th>Class</th><th>Version</th><th>License</th><th>SHA-256</th><th>Market</th></tr></thead>\n<tbody>\n{rows}</tbody>\n</table></div>\n\
+{hub_nx}",
         name.to_ascii_uppercase(),
         brand.market_url(),
         brand.website_url(),
@@ -148,7 +344,7 @@ pub fn render_branded_app_html(
     brand: HubBrand,
 ) -> String {
     let name = brand.display_name();
-    let (eyebrow, headline, lead, drills_label, drills_url, quickstart, cards) = match brand {
+    let (eyebrow, headline, lead, drills_label, drills_url, quickstart) = match brand {
         HubBrand::Sharbh => (
             "SHARBH ZERO-TRUST WORKSPACE · V0.3.0 STAGED",
             "Sharbh App Workspace",
@@ -156,9 +352,6 @@ pub fn render_branded_app_html(
             "Open Sharbh Drills",
             "https://sharbh.dev/learn/",
             "srx web --airgap-local",
-            "<div class=\"panel\"><h3>Zero-Trust Tunnel</h3><p>Authenticated sessions run on an isolated origin with strict CSP and zero cookies.</p></div>\
-<div class=\"panel\"><h3>Signed Catalog</h3><p>Verify plugins and Cedar policies offline against <code>hub.sharbh.dev</code>.</p></div>\
-<div class=\"panel\"><h3>AirgapLocal First</h3><p>Fresh installs keep all state local with zero outbound telemetry.</p></div>",
         ),
         HubBrand::Shulni => (
             "SHULNI COMPILER WORKBENCH · .SN TO ISO C11 & WASI 0.3",
@@ -167,9 +360,6 @@ pub fn render_branded_app_html(
             "Open Shulni Labs",
             "https://shulni.dev/learn/",
             "cargo xtask check --strict && srx hub verify --snapshot snapshot.json",
-            "<div class=\"panel\"><h3>Explicit Effects</h3><p>Every I/O, arena, and secret boundary is declared statically before C11 or WASI emission.</p></div>\
-<div class=\"panel\"><h3>Signed .sn Packages</h3><p>Discover and audit packages offline via <code>market.shulni.dev</code> and <code>hub.shulni.dev</code>.</p></div>\
-<div class=\"panel\"><h3>Zero Stored Secrets</h3><p>Static portal ships 0 B JS, 0 B WASM, zero cookies, and strict <code>connect-src 'none'</code>.</p></div>",
         ),
         HubBrand::Prangri => (
             "PRANGRI UI WORKBENCH · STRANGLERSEAM & 0 HZ IDLE",
@@ -178,13 +368,318 @@ pub fn render_branded_app_html(
             "Open Prangri Arcade",
             "https://prangri.dev/play/",
             "cargo run --release -p pn-site -- check --repo .",
-            "<div class=\"panel\"><h3>One Shulni Core</h3><p>Render desktop, web, mobile, tablet, TV, and 512 MiB ARM targets behind StranglerSeam.</p></div>\
-<div class=\"panel\"><h3>Signed UI Kits</h3><p>Browse verified themes and display-IR packs via <code>market.prangri.dev</code> and <code>hub.prangri.dev</code>.</p></div>\
-<div class=\"panel\"><h3>Zero Stored Secrets</h3><p>Static portal ships 0 B JS, 0 B WASM, zero cookies, and strict <code>connect-src 'none'</code>.</p></div>",
         ),
     };
     let css_href = format!("/{}", css_asset_filename(brand));
-    let hero_mark = brand_mark_svg(brand, "hero", "hero-mark", 64);
+    let hero_mark = brand_mark_img("hero-mark", 64);
+    let app_nx = {
+        use crate::nx::{
+            NxBadge, NxBentoCard, NxGauge, NxIslandCta, NxStep, NxStepper, NxTone, render_bento,
+            render_gauges, render_island_cta, render_stepper,
+        };
+        let bento = match brand {
+            HubBrand::Sharbh => render_bento(&[
+                NxBentoCard {
+                    span: 4,
+                    eyebrow: "Isolation",
+                    title: "Zero-Trust Tunnel",
+                    body: "Authenticated sessions run on an isolated origin with strict CSP and zero cookies.",
+                    foot: Some("COOP / COEP"),
+                    href: None,
+                    tone: Some(NxTone::Ok),
+                },
+                NxBentoCard {
+                    span: 4,
+                    eyebrow: "Catalog",
+                    title: "Signed Catalog",
+                    body: "Verify plugins and Cedar policies offline against hub.sharbh.dev.",
+                    foot: Some("hub.sharbh.dev"),
+                    href: Some(brand.hub_url()),
+                    tone: Some(NxTone::Info),
+                },
+                NxBentoCard {
+                    span: 4,
+                    eyebrow: "Posture",
+                    title: "AirgapLocal First",
+                    body: "Fresh installs keep all state local with zero outbound telemetry.",
+                    foot: Some("Default On"),
+                    href: None,
+                    tone: Some(NxTone::Accent),
+                },
+            ]),
+            HubBrand::Shulni => render_bento(&[
+                NxBentoCard {
+                    span: 4,
+                    eyebrow: "Static Safety",
+                    title: "Explicit Effects",
+                    body: "Every I/O, arena, and secret boundary is declared statically before C11 or WASI emission.",
+                    foot: Some("ISO C11 · WASI 0.3"),
+                    href: Some("https://shulni.dev/waves/"),
+                    tone: Some(NxTone::Ok),
+                },
+                NxBentoCard {
+                    span: 4,
+                    eyebrow: "Supply Chain",
+                    title: "Signed .sn Packages",
+                    body: "Discover and audit packages offline via market.shulni.dev and hub.shulni.dev.",
+                    foot: Some("Open Market"),
+                    href: Some(brand.market_url()),
+                    tone: Some(NxTone::Info),
+                },
+                NxBentoCard {
+                    span: 4,
+                    eyebrow: "Origin Isolation",
+                    title: "Zero Stored Secrets",
+                    body: "Static portal ships 0 B JS, 0 B WASM, zero cookies, and strict connect-src 'none'.",
+                    foot: Some("0 B JS"),
+                    href: None,
+                    tone: Some(NxTone::Accent),
+                },
+            ]),
+            HubBrand::Prangri => render_bento(&[
+                NxBentoCard {
+                    span: 4,
+                    eyebrow: "Six Surfaces",
+                    title: "One Shulni Core",
+                    body: "Render desktop, web, mobile, tablet, TV, and 512 MiB ARM targets behind StranglerSeam.",
+                    foot: Some("0 Hz Idle"),
+                    href: Some("https://prangri.dev/crates/"),
+                    tone: Some(NxTone::Ok),
+                },
+                NxBentoCard {
+                    span: 4,
+                    eyebrow: "Visual Tokens",
+                    title: "Signed UI Kits",
+                    body: "Browse verified themes and display-IR packs via market.prangri.dev and hub.prangri.dev.",
+                    foot: Some("Open Market"),
+                    href: Some(brand.market_url()),
+                    tone: Some(NxTone::Info),
+                },
+                NxBentoCard {
+                    span: 4,
+                    eyebrow: "Color Proofs",
+                    title: "44-State CVD Safe",
+                    body: "Okabe-Ito contrast verification across dark, light, protan, deutan, and tritan palettes.",
+                    foot: Some("Open Proofs"),
+                    href: Some("https://prangri.dev/proofs/"),
+                    tone: Some(NxTone::Accent),
+                },
+            ]),
+        };
+        let stepper = match brand {
+            HubBrand::Shulni => render_stepper(&NxStepper {
+                id: "app-lifecycle",
+                aria_label: "Shulni compiler workbench lifecycle",
+                steps: &[
+                    NxStep {
+                        label: "Source",
+                        eyebrow: "Step 01 · .sn Module",
+                        title: "Write explicit effects and lexical arenas",
+                        body: "Declare I/O, clock, RNG, and secret bounds directly in .sn function signatures.",
+                        code: Some(
+                            "cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn",
+                        ),
+                        badges: &[NxBadge {
+                            label: "Zero Ambient",
+                            tone: NxTone::Ok,
+                        }],
+                    },
+                    NxStep {
+                        label: "Verify",
+                        eyebrow: "Step 02 · Stdlib Gate",
+                        title: "Check contracts and effect isolation",
+                        body: "Validate standard library invariants and reject unsafe extensions before codegen.",
+                        code: Some("cargo xtask verify stdlib --summary"),
+                        badges: &[NxBadge {
+                            label: "Fail-Closed",
+                            tone: NxTone::Info,
+                        }],
+                    },
+                    NxStep {
+                        label: "Emit",
+                        eyebrow: "Step 03 · Track B Output",
+                        title: "Compile strict ISO C11 or WASI 0.3",
+                        body: "Produce reproducible output under -std=c11 -pedantic-errors -Werror (ADR-0009).",
+                        code: Some("cargo xtask check --strict"),
+                        badges: &[NxBadge {
+                            label: "ISO C11",
+                            tone: NxTone::Warn,
+                        }],
+                    },
+                    NxStep {
+                        label: "Publish",
+                        eyebrow: "Step 04 · Signed Hub",
+                        title: "Sync and audit via Shulni Hub",
+                        body: "Pull signed checklists and smoke suites offline using the pinned Trinity root.",
+                        code: Some("srx hub sync --brand shulni --egress-tier internet_relay"),
+                        badges: &[NxBadge {
+                            label: "Ed25519",
+                            tone: NxTone::Accent,
+                        }],
+                    },
+                ],
+            }),
+            HubBrand::Prangri => render_stepper(&NxStepper {
+                id: "app-lifecycle",
+                aria_label: "Prangri UI workbench lifecycle",
+                steps: &[
+                    NxStep {
+                        label: "Tokens",
+                        eyebrow: "Step 01 · Theme TOML",
+                        title: "Define dark and light polarity tokens",
+                        body: "Author semantic fg/bg pairs in TOML with explicit CVD-safe accents.",
+                        code: Some("srx hub search --brand prangri --query cvd"),
+                        badges: &[NxBadge {
+                            label: "TOML v2",
+                            tone: NxTone::Ok,
+                        }],
+                    },
+                    NxStep {
+                        label: "Display-IR",
+                        eyebrow: "Step 02 · StranglerSeam",
+                        title: "Emit bounded 10-primitive display lists",
+                        body: "Keep idle hosts strictly tickless (0 Hz) when no input or animation runs.",
+                        code: Some("srx hub search --brand prangri --query strangler"),
+                        badges: &[NxBadge {
+                            label: "0 Hz Idle",
+                            tone: NxTone::Info,
+                        }],
+                    },
+                    NxStep {
+                        label: "Prove",
+                        eyebrow: "Step 03 · Site Gate",
+                        title: "Verify 0 B JS, CSP, and CVD contrast",
+                        body: "Run the pure-Rust site generator and gate across all routes and palettes.",
+                        code: Some("cargo run --release -p pn-site -- check --repo ."),
+                        badges: &[NxBadge {
+                            label: "20/20 Gates",
+                            tone: NxTone::Warn,
+                        }],
+                    },
+                    NxStep {
+                        label: "Publish",
+                        eyebrow: "Step 04 · Signed Hub",
+                        title: "Sync and verify via Prangri Hub",
+                        body: "Distribute verified UI themes and Cedar policy packs with DSSE v1 signatures.",
+                        code: Some("srx hub sync --brand prangri --egress-tier internet_relay"),
+                        badges: &[NxBadge {
+                            label: "Ed25519",
+                            tone: NxTone::Accent,
+                        }],
+                    },
+                ],
+            }),
+            HubBrand::Sharbh => render_stepper(&NxStepper {
+                id: "app-lifecycle",
+                aria_label: "Sharbh workspace lifecycle",
+                steps: &[
+                    NxStep {
+                        label: "Sync",
+                        eyebrow: "Step 01 · Signed Catalog",
+                        title: "Sync live Trinity Hub snapshots",
+                        body: "Populate per-tap cache using the compiled-in Ed25519 TUF root.",
+                        code: Some("srx hub sync --brand sharbh --egress-tier internet_relay"),
+                        badges: &[NxBadge {
+                            label: "TUF v1",
+                            tone: NxTone::Ok,
+                        }],
+                    },
+                    NxStep {
+                        label: "Search",
+                        eyebrow: "Step 02 · Offline Query",
+                        title: "Discover packages without flags",
+                        body: "Search cached manifests locally with zero outbound requests.",
+                        code: Some("srx hub search --query aranya"),
+                        badges: &[NxBadge {
+                            label: "AirgapLocal",
+                            tone: NxTone::Info,
+                        }],
+                    },
+                    NxStep {
+                        label: "Run",
+                        eyebrow: "Step 03 · Local Portal",
+                        title: "Launch isolated loopback web workspace",
+                        body: "Browse verified snapshots and PTY sessions with zero cookies.",
+                        code: Some("srx web --airgap-local"),
+                        badges: &[NxBadge {
+                            label: "0 B JS",
+                            tone: NxTone::Warn,
+                        }],
+                    },
+                    NxStep {
+                        label: "Audit",
+                        eyebrow: "Step 04 · Workspace Gate",
+                        title: "Verify CAS integrity and CRL freshness",
+                        body: "Inspect BLAKE3 CAS digests and tap CRL epochs via srx doctor.",
+                        code: Some("srx doctor --json"),
+                        badges: &[NxBadge {
+                            label: "Fresh CRL",
+                            tone: NxTone::Accent,
+                        }],
+                    },
+                ],
+            }),
+        };
+        let gauges = render_gauges(&[
+            NxGauge {
+                value: "0 Hz",
+                label: "Idle Loop Cadence",
+                status: "Tickless",
+                pct: 100,
+                tone: NxTone::Ok,
+                aria_label: "0 Hz idle loop cadence",
+            },
+            NxGauge {
+                value: "0 B",
+                label: "Client JS & WASM",
+                status: "Measured",
+                pct: 100,
+                tone: NxTone::Ok,
+                aria_label: "0 bytes JS and WASM",
+            },
+            NxGauge {
+                value: "Ed25519",
+                label: "Signed Catalog",
+                status: "Verified",
+                pct: 100,
+                tone: NxTone::Info,
+                aria_label: "Ed25519 signed catalog",
+            },
+            NxGauge {
+                value: "Airgap",
+                label: "Default Posture",
+                status: "Fail-Closed",
+                pct: 100,
+                tone: NxTone::Accent,
+                aria_label: "AirgapLocal default posture",
+            },
+        ]);
+        let cta = render_island_cta(&NxIslandCta {
+            eyebrow: &format!("{name} Companion Surface"),
+            title: &format!("Continue exploring {name}"),
+            body: "Launch interactive parent drills, browse verified catalog packages, or inspect signed DSSE envelopes.",
+            primary_href: drills_url,
+            primary_label: drills_label,
+            secondary_href: Some(brand.market_url()),
+            secondary_label: Some(&format!("Open {name} Marketplace")),
+            badges: &[
+                NxBadge {
+                    label: "Zero Cookies",
+                    tone: NxTone::Ok,
+                },
+                NxBadge {
+                    label: "Strict CSP",
+                    tone: NxTone::Info,
+                },
+            ],
+        });
+        format!(
+            "<div class=\"nx-section\">{bento}</div>\n\
+<div class=\"nx-section\"><div class=\"section-head\"><div><h2>Workbench Lifecycle</h2><p>Reproducible local workflows from source to verified Hub artifact.</p></div></div>{stepper}</div>\n\
+<div class=\"nx-section\"><div class=\"section-head\"><div><h2>Runtime Posture</h2><p>Zero-JS, zero-cookie, tickless defaults aligned with {name}.</p></div></div>{gauges}</div>\n\
+<div class=\"nx-section\">{cta}</div>"
+        )
+    };
     let term_stage = render_terminal_stage(
         &format!("{} local quickstart", brand.display_name()),
         &[
@@ -324,7 +819,7 @@ pub fn render_branded_app_html(
 <div class=\"rail-cell\"><span class=\"rail-num\">{}</span><span class=\"rail-lbl\">Signed Items</span></div>\
 <div class=\"rail-cell\"><span class=\"rail-num\">Airgap</span><span class=\"rail-lbl\">Default Mode</span></div>\
 </div></section>\n\
-<div class=\"grid-3\">{cards}</div>\n\
+{app_nx}\n\
 <div class=\"section-head\"><div><h2>Workbench Recipes</h2><p>Zero-cloud local CLI workflows for {name} developers.</p></div></div>\n\
 <div class=\"table-scroll\"><table>\n<thead><tr><th>Workflow</th><th>Command</th><th>Purpose</th></tr></thead>\n<tbody>\n{recipe_rows}</tbody>\n</table></div>\n\
 <div class=\"section-head\"><div><h2>Verified Brand Packages</h2><p>Live signed manifests linked directly to <code>{market_base}</code>.</p></div></div>\n\
@@ -356,7 +851,7 @@ fn render_404_html(brand: HubBrand, mode: SiteMode) -> String {
     let origin = brand.origin_url(mode);
     let name = brand.display_name();
     let css_href = format!("/{}", css_asset_filename(brand));
-    let hero_mark = brand_mark_svg(brand, "hero", "hero-mark", 64);
+    let hero_mark = brand_mark_img("hero-mark", 64);
     let body = format!(
         "<section class=\"apple-hero apple-hero--compact\">\n\
 {hero_mark}\

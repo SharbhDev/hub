@@ -5,6 +5,7 @@
 
 pub mod dsse;
 pub mod marketplace;
+pub mod nx;
 pub mod ops;
 pub mod publish;
 pub mod sigv4;
