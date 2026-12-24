@@ -509,6 +509,7 @@ details.listing summary .anchor{{text-decoration:none;color:var(--muted);margin-
 .detail-badges{{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center}}\n\
 .detail-title{{margin:0;font-size:clamp(1.75rem,4vw,2.55rem);line-height:1.12;letter-spacing:-.025em}}\n\
 .detail-hero .lead{{margin:0;max-width:66ch}}\n\
+.detail-hero .btn-row{{justify-content:flex-start;margin-top:.35rem}}\n\
 .listing-actions{{margin-top:.85rem;display:flex;flex-wrap:wrap;gap:.5rem}}\n\
 .btn-sm{{min-height:34px;padding:0 .82rem;font-size:.82rem;border-radius:var(--pill)}}\n\
 .mirror-list{{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.4rem}}\n\
@@ -912,7 +913,7 @@ pub fn render_foundry_page(page: &FoundryPage<'_>) -> String {
 <li><a href=\"/llms.txt\">llms.txt</a></li>\
 <li><a href=\"/sitemap.xml\">sitemap.xml</a></li>\
 <li><a href=\"/feed.xml\">feed.xml</a></li>\
-<li><a href=\"/robots.txt\">robots.txt</a></li>\\
+<li><a href=\"/robots.txt\">robots.txt</a></li>\
 <li><a href=\"{}\" rel=\"noopener noreferrer\">GitHub Source</a></li>\
 </ul></div>\n\
 </div><div class=\"footer-bottom\"><div class=\"footer-inner\">\
