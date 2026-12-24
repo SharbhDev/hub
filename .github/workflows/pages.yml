@@ -424,7 +424,7 @@ jobs:
               if [ "$url" = "https://market.sharbh.dev/" ]; then
                 pol_body=$(curl -fsSL "${url}p/policies-cedar-airgap-default/")
                 grep -q "Verified Signed Source" <<< "$pol_body"
-                grep -q "forbid(" <<< "$pol_body"
+                grep -qE "forbid[[:space:]]*\(" <<< "$pol_body"
                 ! grep -qi "<script" <<< "$pol_body"
                 echo "Verified policy source preview on market.sharbh.dev"
               fi
