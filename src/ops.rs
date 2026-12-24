@@ -19,8 +19,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -30,6 +31,60 @@ pub const DEFAULT_CATALOG_KEY_IDS: [&str; 5] =
     ["evals-1", "policies-1", "root-1", "skills-1", "themes-1"];
 const MAX_SOURCE_PREVIEW_BYTES: usize = 16 * 1024;
 const MAX_STATIC_OBJECT_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_SIGNING_KEY_FILE_BYTES: usize = 1024;
+const MAX_CATALOG_JSON_BYTES: usize = 16 * 1024 * 1024;
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NOFOLLOW: i32 = 0x20000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x800;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
 
 fn build_source_preview(rel_path: &str, bytes: &[u8]) -> Option<PackageSourcePreview> {
     if bytes.is_empty() {
@@ -134,6 +189,275 @@ fn check_no_symlink(path: &Path) -> Result<fs::Metadata, HubOpsError> {
     Ok(meta)
 }
 
+fn read_regular_file_capped_nofollow(
+    path: &Path,
+    max_bytes: usize,
+    require_secret_mode: bool,
+) -> Result<Vec<u8>, HubOpsError> {
+    let pre = check_no_symlink(path)?;
+    if !pre.file_type().is_file() {
+        return Err(HubOpsError::Io {
+            path: path.display().to_string(),
+            detail: "expected a regular non-symlink file".to_owned(),
+        });
+    }
+    #[cfg(unix)]
+    if require_secret_mode {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = pre.permissions().mode() & 0o777;
+        if (mode & 0o077) != 0 {
+            return Err(HubOpsError::UnsafeKeyFilePermissions {
+                path: path.display().to_string(),
+                mode,
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = require_secret_mode;
+    if pre.len() > max_bytes as u64 {
+        return Err(HubOpsError::Io {
+            path: path.display().to_string(),
+            detail: format!("file exceeds {max_bytes} byte cap ({} bytes)", pre.len()),
+        });
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(|e| HubOpsError::Io {
+        path: path.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    let post = file.metadata().map_err(|e| HubOpsError::Io {
+        path: path.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    if !post.file_type().is_file() {
+        return Err(HubOpsError::Io {
+            path: path.display().to_string(),
+            detail: "opened descriptor is not a regular file".to_owned(),
+        });
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if pre.dev() != post.dev() || pre.ino() != post.ino() {
+            return Err(HubOpsError::Io {
+                path: path.display().to_string(),
+                detail: "file changed identity while opening".to_owned(),
+            });
+        }
+        if require_secret_mode {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = post.permissions().mode() & 0o777;
+            if (mode & 0o077) != 0 {
+                return Err(HubOpsError::UnsafeKeyFilePermissions {
+                    path: path.display().to_string(),
+                    mode,
+                });
+            }
+        }
+    }
+    if post.len() > max_bytes as u64 {
+        return Err(HubOpsError::Io {
+            path: path.display().to_string(),
+            detail: format!("file exceeds {max_bytes} byte cap ({} bytes)", post.len()),
+        });
+    }
+    let cap = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::with_capacity((post.len() as usize).min(max_bytes));
+    file.take(cap)
+        .read_to_end(&mut buf)
+        .map_err(|e| HubOpsError::Io {
+            path: path.display().to_string(),
+            detail: e.to_string(),
+        })?;
+    if buf.len() > max_bytes {
+        return Err(HubOpsError::Io {
+            path: path.display().to_string(),
+            detail: format!("file exceeded {max_bytes} byte cap while reading"),
+        });
+    }
+    Ok(buf)
+}
+
+fn check_target_regular_or_missing(path: &Path) -> Result<(), HubOpsError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(HubOpsError::SymlinkRejected {
+                    path: path.display().to_string(),
+                });
+            }
+            if !meta.file_type().is_file() {
+                return Err(HubOpsError::Io {
+                    path: path.display().to_string(),
+                    detail: "target path is not a regular file".to_owned(),
+                });
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(HubOpsError::Io {
+            path: path.display().to_string(),
+            detail: err.to_string(),
+        }),
+    }
+}
+
+fn write_file_atomic_nofollow(
+    path: &Path,
+    bytes: &[u8],
+    secret_mode: bool,
+    force: bool,
+) -> Result<(), HubOpsError> {
+    if !force {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(HubOpsError::SymlinkRejected {
+                    path: path.display().to_string(),
+                });
+            }
+            Ok(_) => {
+                return Err(HubOpsError::KeyFileExists {
+                    path: path.display().to_string(),
+                });
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(HubOpsError::Io {
+                    path: path.display().to_string(),
+                    detail: err.to_string(),
+                });
+            }
+        }
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(if secret_mode { 0o600 } else { 0o644 })
+                .custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+        }
+        let mut file = opts.open(path).map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                HubOpsError::KeyFileExists {
+                    path: path.display().to_string(),
+                }
+            } else {
+                HubOpsError::Io {
+                    path: path.display().to_string(),
+                    detail: e.to_string(),
+                }
+            }
+        })?;
+        let meta = file.metadata().map_err(|e| HubOpsError::Io {
+            path: path.display().to_string(),
+            detail: e.to_string(),
+        })?;
+        if !meta.file_type().is_file() {
+            return Err(HubOpsError::Io {
+                path: path.display().to_string(),
+                detail: "opened descriptor is not a regular file".to_owned(),
+            });
+        }
+        file.write_all(bytes).map_err(|e| HubOpsError::Io {
+            path: path.display().to_string(),
+            detail: e.to_string(),
+        })?;
+        file.sync_all().map_err(|e| HubOpsError::Io {
+            path: path.display().to_string(),
+            detail: e.to_string(),
+        })?;
+        return Ok(());
+    }
+
+    check_target_regular_or_missing(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let base = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("hub-ops");
+    let pid = std::process::id();
+    let mut opened = None;
+    for _ in 0..64u32 {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{base}.tmp.{pid}.{seq}"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(if secret_mode { 0o600 } else { 0o644 })
+                .custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+        }
+        match opts.open(&tmp) {
+            Ok(file) => {
+                opened = Some((tmp, file));
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(HubOpsError::Io {
+                    path: tmp.display().to_string(),
+                    detail: err.to_string(),
+                });
+            }
+        }
+    }
+    let Some((tmp, mut file)) = opened else {
+        return Err(HubOpsError::Io {
+            path: path.display().to_string(),
+            detail: "failed allocating unique temporary file".to_owned(),
+        });
+    };
+    let write_res = (|| -> Result<(), HubOpsError> {
+        let meta = file.metadata().map_err(|e| HubOpsError::Io {
+            path: tmp.display().to_string(),
+            detail: e.to_string(),
+        })?;
+        if !meta.file_type().is_file() {
+            return Err(HubOpsError::Io {
+                path: tmp.display().to_string(),
+                detail: "temporary file is not regular".to_owned(),
+            });
+        }
+        file.write_all(bytes).map_err(|e| HubOpsError::Io {
+            path: tmp.display().to_string(),
+            detail: e.to_string(),
+        })?;
+        file.sync_all().map_err(|e| HubOpsError::Io {
+            path: tmp.display().to_string(),
+            detail: e.to_string(),
+        })
+    })();
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = check_target_regular_or_missing(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(HubOpsError::Io {
+            path: path.display().to_string(),
+            detail: err.to_string(),
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = secret_mode;
+    Ok(())
+}
+
 fn hex_nibble(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -201,48 +525,7 @@ pub fn generate_signing_key_file(
     let mut hex_line = Zeroizing::new(encode_hex_lower(&*seed));
     hex_line.push('\n');
 
-    let mut opts = OpenOptions::new();
-    opts.write(true);
-    if force {
-        opts.create(true).truncate(true);
-    } else {
-        opts.create_new(true);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts.open(&key_path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AlreadyExists {
-            HubOpsError::KeyFileExists {
-                path: key_path.display().to_string(),
-            }
-        } else {
-            HubOpsError::Io {
-                path: key_path.display().to_string(),
-                detail: e.to_string(),
-            }
-        }
-    })?;
-    #[cfg(unix)]
-    if force {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|e| HubOpsError::Io {
-                path: key_path.display().to_string(),
-                detail: e.to_string(),
-            })?;
-    }
-    file.write_all(hex_line.as_bytes())
-        .map_err(|e| HubOpsError::Io {
-            path: key_path.display().to_string(),
-            detail: e.to_string(),
-        })?;
-    file.sync_all().map_err(|e| HubOpsError::Io {
-        path: key_path.display().to_string(),
-        detail: e.to_string(),
-    })?;
+    write_file_atomic_nofollow(&key_path, hex_line.as_bytes(), true, force)?;
 
     let sk = SigningKey::from_bytes(&seed);
     Ok((key_path, key_hex(&sk)))
@@ -250,30 +533,29 @@ pub fn generate_signing_key_file(
 
 /// Loads a restricted (`0600` on Unix) 64-character hex Ed25519 signing seed from disk.
 pub fn load_signing_key_file(path: &Path) -> Result<SigningKey, HubOpsError> {
-    if !path.exists() && fs::symlink_metadata(path).is_err() {
-        return Err(HubOpsError::MissingKeyFile {
-            path: path.display().to_string(),
-        });
-    }
-    let meta = check_no_symlink(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = meta.permissions().mode() & 0o777;
-        if (mode & 0o077) != 0 {
-            return Err(HubOpsError::UnsafeKeyFilePermissions {
+    if let Err(err) = fs::symlink_metadata(path) {
+        if err.kind() == io::ErrorKind::NotFound {
+            return Err(HubOpsError::MissingKeyFile {
                 path: path.display().to_string(),
-                mode,
             });
         }
+        return Err(HubOpsError::Io {
+            path: path.display().to_string(),
+            detail: err.to_string(),
+        });
     }
-    #[cfg(not(unix))]
-    let _ = meta;
-
-    let raw = Zeroizing::new(fs::read_to_string(path).map_err(|e| HubOpsError::Io {
-        path: path.display().to_string(),
-        detail: e.to_string(),
-    })?);
+    let raw_bytes = Zeroizing::new(read_regular_file_capped_nofollow(
+        path,
+        MAX_SIGNING_KEY_FILE_BYTES,
+        true,
+    )?);
+    let raw =
+        Zeroizing::new(
+            String::from_utf8(raw_bytes.to_vec()).map_err(|e| HubOpsError::Io {
+                path: path.display().to_string(),
+                detail: e.to_string(),
+            })?,
+        );
     let trimmed = raw.trim();
     if trimmed.len() != 64 {
         return Err(HubOpsError::InvalidKeySeed {
@@ -379,9 +661,9 @@ pub fn publish_catalog_from_files_with_fonts(
     brand: HubBrand,
     mode: SiteMode,
 ) -> Result<usize, HubOpsError> {
-    let _ = check_no_symlink(catalog_path)?;
     let _ = check_no_symlink(keys_dir)?;
-    let raw = fs::read_to_string(catalog_path).map_err(|e| HubOpsError::Io {
+    let raw_bytes = read_regular_file_capped_nofollow(catalog_path, MAX_CATALOG_JSON_BYTES, false)?;
+    let raw = String::from_utf8(raw_bytes).map_err(|e| HubOpsError::Io {
         path: catalog_path.display().to_string(),
         detail: e.to_string(),
     })?;
@@ -495,10 +777,22 @@ pub fn publish_catalog_from_files_with_fonts(
                 });
             }
             if manifest.byte_size <= MAX_STATIC_OBJECT_BYTES {
-                let bytes = fs::read(&art_path).map_err(|e| HubOpsError::Io {
-                    path: art_path.display().to_string(),
-                    detail: e.to_string(),
-                })?;
+                let bytes = read_regular_file_capped_nofollow(
+                    &art_path,
+                    MAX_STATIC_OBJECT_BYTES as usize,
+                    false,
+                )?;
+                let digest: [u8; 32] = Sha256::digest(&bytes).into();
+                let mem_sha = encode_hex_lower(&digest);
+                if mem_sha != manifest.sha256 {
+                    return Err(HubOpsError::Parse {
+                        detail: format!(
+                            "sha256 mismatch for '{}': got {mem_sha}, want {}",
+                            art_path.display(),
+                            manifest.sha256
+                        ),
+                    });
+                }
                 if let Some(preview) = build_source_preview(&rel_path, &bytes) {
                     source_previews.insert(manifest.id.clone(), preview);
                 }
@@ -616,11 +910,15 @@ pub fn publish_catalog_from_files_with_fonts(
                     path: parent.display().to_string(),
                     detail: e.to_string(),
                 })?;
+                let pm = check_no_symlink(parent)?;
+                if !pm.file_type().is_dir() {
+                    return Err(HubOpsError::Io {
+                        path: parent.display().to_string(),
+                        detail: "object output parent must be a real directory".to_owned(),
+                    });
+                }
             }
-            fs::write(&dest, &bytes).map_err(|e| HubOpsError::Io {
-                path: dest.display().to_string(),
-                detail: e.to_string(),
-            })?;
+            write_file_atomic_nofollow(&dest, &bytes, false, true)?;
         }
     }
     Ok(written)
@@ -766,48 +1064,7 @@ pub fn pack_signing_keys_json(
     }
     json_buf.push_str("}\n");
 
-    let mut opts = OpenOptions::new();
-    opts.write(true);
-    if force {
-        opts.create(true).truncate(true);
-    } else {
-        opts.create_new(true);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts.open(out_path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AlreadyExists {
-            HubOpsError::KeyFileExists {
-                path: out_path.display().to_string(),
-            }
-        } else {
-            HubOpsError::Io {
-                path: out_path.display().to_string(),
-                detail: e.to_string(),
-            }
-        }
-    })?;
-    #[cfg(unix)]
-    if force {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|e| HubOpsError::Io {
-                path: out_path.display().to_string(),
-                detail: e.to_string(),
-            })?;
-    }
-    file.write_all(json_buf.as_bytes())
-        .map_err(|e| HubOpsError::Io {
-            path: out_path.display().to_string(),
-            detail: e.to_string(),
-        })?;
-    file.sync_all().map_err(|e| HubOpsError::Io {
-        path: out_path.display().to_string(),
-        detail: e.to_string(),
-    })?;
+    write_file_atomic_nofollow(out_path, json_buf.as_bytes(), true, force)?;
     Ok(pubkeys)
 }
 
@@ -857,10 +1114,44 @@ fn local_artifact_ext(class: HubArtifactClass) -> Option<&'static str> {
 }
 
 fn stream_file_sha256_hex(path: &Path) -> Result<String, HubOpsError> {
-    let mut file = fs::File::open(path).map_err(|e| HubOpsError::Io {
+    let pre = check_no_symlink(path)?;
+    if !pre.file_type().is_file() {
+        return Err(HubOpsError::Io {
+            path: path.display().to_string(),
+            detail: "expected a regular non-symlink file".to_owned(),
+        });
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let mut file = opts.open(path).map_err(|e| HubOpsError::Io {
         path: path.display().to_string(),
         detail: e.to_string(),
     })?;
+    let post = file.metadata().map_err(|e| HubOpsError::Io {
+        path: path.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    if !post.file_type().is_file() {
+        return Err(HubOpsError::Io {
+            path: path.display().to_string(),
+            detail: "opened descriptor is not a regular file".to_owned(),
+        });
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if pre.dev() != post.dev() || pre.ino() != post.ino() {
+            return Err(HubOpsError::Io {
+                path: path.display().to_string(),
+                detail: "file changed identity while opening".to_owned(),
+            });
+        }
+    }
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 16 * 1024];
     loop {
@@ -882,13 +1173,6 @@ pub fn verify_catalog_artifacts(
     catalog_path: &Path,
     artifacts_dir: &Path,
 ) -> Result<CatalogCheckReport, HubOpsError> {
-    let cat_meta = check_no_symlink(catalog_path)?;
-    if !cat_meta.file_type().is_file() {
-        return Err(HubOpsError::Io {
-            path: catalog_path.display().to_string(),
-            detail: "catalog must be a regular non-symlink file".to_owned(),
-        });
-    }
     let dir_meta = check_no_symlink(artifacts_dir)?;
     if !dir_meta.file_type().is_dir() {
         return Err(HubOpsError::Io {
@@ -897,7 +1181,8 @@ pub fn verify_catalog_artifacts(
         });
     }
 
-    let raw = fs::read_to_string(catalog_path).map_err(|e| HubOpsError::Io {
+    let raw_bytes = read_regular_file_capped_nofollow(catalog_path, MAX_CATALOG_JSON_BYTES, false)?;
+    let raw = String::from_utf8(raw_bytes).map_err(|e| HubOpsError::Io {
         path: catalog_path.display().to_string(),
         detail: e.to_string(),
     })?;
