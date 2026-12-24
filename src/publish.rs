@@ -11,8 +11,168 @@ use crate::ui::{
     render_terminal_stage,
 };
 use serde::Serialize;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write as _};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NOFOLLOW: i32 = 0x20000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x800;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
+fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), HubError> {
+    fs::create_dir_all(dir).map_err(|e| HubError::InvalidMetadata {
+        detail: format!("mkdir {}: {e}", dir.display()),
+    })?;
+    let meta = fs::symlink_metadata(dir).map_err(|e| HubError::InvalidMetadata {
+        detail: format!("stat {}: {e}", dir.display()),
+    })?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(HubError::InvalidMetadata {
+            detail: format!("refusing to write under symlink dir {}", dir.display()),
+        });
+    }
+    Ok(())
+}
+
+fn check_regular_target_or_missing(path: &Path, label: &str) -> Result<(), HubError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(HubError::InvalidMetadata {
+                    detail: format!("refusing to overwrite symlink or non-regular {label}"),
+                });
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(HubError::InvalidMetadata {
+            detail: format!("stat {label}: {err}"),
+        }),
+    }
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8], label: &str) -> Result<(), HubError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_safe_dir_nofollow(parent)?;
+    }
+    check_regular_target_or_missing(path, label)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let base = path.file_name().and_then(|s| s.to_str()).unwrap_or("site");
+    let pid = std::process::id();
+    let mut opened = None;
+    for _ in 0..64u32 {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{base}.tmp.{pid}.{seq}"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o644)
+                .custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+        }
+        match opts.open(&tmp) {
+            Ok(file) => {
+                opened = Some((tmp, file));
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(HubError::InvalidMetadata {
+                    detail: format!("create temp for {label}: {err}"),
+                });
+            }
+        }
+    }
+    let Some((tmp, mut file)) = opened else {
+        return Err(HubError::InvalidMetadata {
+            detail: format!("failed allocating unique temp file for {label}"),
+        });
+    };
+    let write_res = (|| -> io::Result<()> {
+        let meta = file.metadata()?;
+        if !meta.file_type().is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "temp file is not regular",
+            ));
+        }
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(HubError::InvalidMetadata {
+            detail: format!("write {label}: {err}"),
+        });
+    }
+    if let Err(err) = check_regular_target_or_missing(path, label) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(HubError::InvalidMetadata {
+            detail: format!("commit {label}: {err}"),
+        });
+    }
+    Ok(())
+}
 
 /// Strict Cloudflare Pages `_headers` enforcing `0 B JS`, `style-src 'self'`, `font-src 'self'`, `connect-src 'none'`, and caching.
 pub const HUB_PAGES_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: DENY\n  Referrer-Policy: no-referrer\n\n/index.html\n  Cache-Control: public, max-age=60, must-revalidate\n\n/marketplace/*\n  Cache-Control: public, max-age=60, must-revalidate\n\n/shards/*\n  Cache-Control: public, max-age=60, must-revalidate\n\n/style.css\n  Cache-Control: public, max-age=3600, must-revalidate\n\n/style-*.css\n  Cache-Control: public, max-age=31536000, immutable\n\n/fonts/*\n  Cache-Control: public, max-age=31536000, immutable\n  Content-Type: font/woff\n\n/mark.svg\n  Cache-Control: public, max-age=86400, must-revalidate\n\n/feed.xml\n  Cache-Control: public, max-age=300, must-revalidate\n\n/snapshot.json\n  Cache-Control: public, max-age=60, must-revalidate\n\n/root.json\n  Cache-Control: public, max-age=300, must-revalidate\n\n/objects/*\n  Cache-Control: public, max-age=31536000, immutable\n";
@@ -1184,157 +1344,111 @@ pub fn emit_static_site_dir_with_fonts(
     let favicon_svg = brand_favicon_svg(brand);
     let llms_txt = render_llms_txt(brand, mode, snapshot);
 
-    fs::create_dir_all(out_dir).map_err(|e| HubError::InvalidMetadata {
-        detail: format!("mkdir {}: {e}", out_dir.display()),
-    })?;
-    fs::write(out_dir.join("root.json"), &root_bytes).map_err(|e| HubError::InvalidMetadata {
-        detail: format!("write root.json: {e}"),
-    })?;
-    fs::write(out_dir.join("snapshot.json"), &snap_bytes).map_err(|e| {
-        HubError::InvalidMetadata {
-            detail: format!("write snapshot.json: {e}"),
-        }
-    })?;
-    fs::write(out_dir.join("index.json"), &index_bytes).map_err(|e| HubError::InvalidMetadata {
-        detail: format!("write index.json: {e}"),
-    })?;
-    fs::write(out_dir.join("index.html"), html.as_bytes()).map_err(|e| {
-        HubError::InvalidMetadata {
-            detail: format!("write index.html: {e}"),
-        }
-    })?;
-    fs::write(out_dir.join("404.html"), not_found_html.as_bytes()).map_err(|e| {
-        HubError::InvalidMetadata {
-            detail: format!("write 404.html: {e}"),
-        }
-    })?;
-    fs::write(out_dir.join("robots.txt"), robots_txt.as_bytes()).map_err(|e| {
-        HubError::InvalidMetadata {
-            detail: format!("write robots.txt: {e}"),
-        }
-    })?;
-    fs::write(out_dir.join("sitemap.xml"), sitemap_xml.as_bytes()).map_err(|e| {
-        HubError::InvalidMetadata {
-            detail: format!("write sitemap.xml: {e}"),
-        }
-    })?;
-    fs::write(out_dir.join("feed.xml"), feed_xml.as_bytes()).map_err(|e| {
-        HubError::InvalidMetadata {
-            detail: format!("write feed.xml: {e}"),
-        }
-    })?;
-    fs::write(out_dir.join("mark.svg"), favicon_svg.as_bytes()).map_err(|e| {
-        HubError::InvalidMetadata {
-            detail: format!("write mark.svg: {e}"),
-        }
-    })?;
-    fs::write(out_dir.join("llms.txt"), llms_txt.as_bytes()).map_err(|e| {
-        HubError::InvalidMetadata {
-            detail: format!("write llms.txt: {e}"),
-        }
-    })?;
-    fs::write(out_dir.join("style.css"), css.as_bytes()).map_err(|e| {
-        HubError::InvalidMetadata {
-            detail: format!("write style.css: {e}"),
-        }
-    })?;
+    ensure_safe_dir_nofollow(out_dir)?;
+    write_atomic_nofollow(&out_dir.join("root.json"), &root_bytes, "root.json")?;
+    write_atomic_nofollow(&out_dir.join("snapshot.json"), &snap_bytes, "snapshot.json")?;
+    write_atomic_nofollow(&out_dir.join("index.json"), &index_bytes, "index.json")?;
+    write_atomic_nofollow(&out_dir.join("index.html"), html.as_bytes(), "index.html")?;
+    write_atomic_nofollow(
+        &out_dir.join("404.html"),
+        not_found_html.as_bytes(),
+        "404.html",
+    )?;
+    write_atomic_nofollow(
+        &out_dir.join("robots.txt"),
+        robots_txt.as_bytes(),
+        "robots.txt",
+    )?;
+    write_atomic_nofollow(
+        &out_dir.join("sitemap.xml"),
+        sitemap_xml.as_bytes(),
+        "sitemap.xml",
+    )?;
+    write_atomic_nofollow(&out_dir.join("feed.xml"), feed_xml.as_bytes(), "feed.xml")?;
+    write_atomic_nofollow(
+        &out_dir.join("mark.svg"),
+        favicon_svg.as_bytes(),
+        "mark.svg",
+    )?;
+    write_atomic_nofollow(&out_dir.join("llms.txt"), llms_txt.as_bytes(), "llms.txt")?;
+    write_atomic_nofollow(&out_dir.join("style.css"), css.as_bytes(), "style.css")?;
     let hashed_css_name = css_asset_filename_with_fonts(brand, font_css);
-    fs::write(out_dir.join(&hashed_css_name), css.as_bytes()).map_err(|e| {
-        HubError::InvalidMetadata {
-            detail: format!("write {hashed_css_name}: {e}"),
-        }
-    })?;
-    fs::write(out_dir.join("_headers"), HUB_PAGES_HEADERS).map_err(|e| {
-        HubError::InvalidMetadata {
-            detail: format!("write _headers: {e}"),
-        }
-    })?;
+    write_atomic_nofollow(
+        &out_dir.join(&hashed_css_name),
+        css.as_bytes(),
+        &hashed_css_name,
+    )?;
+    write_atomic_nofollow(
+        &out_dir.join("_headers"),
+        HUB_PAGES_HEADERS.as_bytes(),
+        "_headers",
+    )?;
     if let Some(mp) = marketplace {
         let shards_dir = out_dir.join("shards");
-        fs::create_dir_all(&shards_dir).map_err(|e| HubError::InvalidMetadata {
-            detail: format!("mkdir {}: {e}", shards_dir.display()),
-        })?;
+        ensure_safe_dir_nofollow(&shards_dir)?;
         match mode {
             SiteMode::Hub => {
                 let market_dir = out_dir.join("marketplace");
-                fs::create_dir_all(&market_dir).map_err(|e| HubError::InvalidMetadata {
-                    detail: format!("mkdir {}: {e}", market_dir.display()),
-                })?;
-                fs::write(market_dir.join("index.html"), mp.index_html.as_bytes()).map_err(
-                    |e| HubError::InvalidMetadata {
-                        detail: format!("write marketplace/index.html: {e}"),
-                    },
+                ensure_safe_dir_nofollow(&market_dir)?;
+                write_atomic_nofollow(
+                    &market_dir.join("index.html"),
+                    mp.index_html.as_bytes(),
+                    "marketplace/index.html",
                 )?;
                 for shard in &mp.shards {
                     let shard_json_path = shards_dir.join(format!("{}.json", shard.shard.shard_id));
-                    fs::write(&shard_json_path, &shard.json_bytes).map_err(|e| {
-                        HubError::InvalidMetadata {
-                            detail: format!("write {}: {e}", shard_json_path.display()),
-                        }
-                    })?;
+                    let shard_label = shard_json_path.display().to_string();
+                    write_atomic_nofollow(&shard_json_path, &shard.json_bytes, &shard_label)?;
                     let shard_html_dir = market_dir.join(&shard.shard.shard_id);
-                    fs::create_dir_all(&shard_html_dir).map_err(|e| HubError::InvalidMetadata {
-                        detail: format!("mkdir {}: {e}", shard_html_dir.display()),
-                    })?;
-                    fs::write(shard_html_dir.join("index.html"), shard.html.as_bytes()).map_err(
-                        |e| HubError::InvalidMetadata {
-                            detail: format!(
-                                "write marketplace/{}/index.html: {e}",
-                                shard.shard.shard_id
-                            ),
-                        },
+                    ensure_safe_dir_nofollow(&shard_html_dir)?;
+                    let html_label = format!("marketplace/{}/index.html", shard.shard.shard_id);
+                    write_atomic_nofollow(
+                        &shard_html_dir.join("index.html"),
+                        shard.html.as_bytes(),
+                        &html_label,
                     )?;
                 }
                 for pkg in &mp.packages {
                     let pkg_dir = market_dir.join("p").join(&pkg.slug);
-                    fs::create_dir_all(&pkg_dir).map_err(|e| HubError::InvalidMetadata {
-                        detail: format!("mkdir {}: {e}", pkg_dir.display()),
-                    })?;
-                    fs::write(pkg_dir.join("index.html"), pkg.html.as_bytes()).map_err(|e| {
-                        HubError::InvalidMetadata {
-                            detail: format!("write marketplace/p/{}/index.html: {e}", pkg.slug),
-                        }
-                    })?;
+                    ensure_safe_dir_nofollow(&pkg_dir)?;
+                    let pkg_label = format!("marketplace/p/{}/index.html", pkg.slug);
+                    write_atomic_nofollow(
+                        &pkg_dir.join("index.html"),
+                        pkg.html.as_bytes(),
+                        &pkg_label,
+                    )?;
                 }
             }
             SiteMode::Market => {
                 for shard in &mp.shards {
                     let shard_json_path = shards_dir.join(format!("{}.json", shard.shard.shard_id));
-                    fs::write(&shard_json_path, &shard.json_bytes).map_err(|e| {
-                        HubError::InvalidMetadata {
-                            detail: format!("write {}: {e}", shard_json_path.display()),
-                        }
-                    })?;
+                    let shard_label = shard_json_path.display().to_string();
+                    write_atomic_nofollow(&shard_json_path, &shard.json_bytes, &shard_label)?;
                     let shard_html_dir = out_dir.join(&shard.shard.shard_id);
-                    fs::create_dir_all(&shard_html_dir).map_err(|e| HubError::InvalidMetadata {
-                        detail: format!("mkdir {}: {e}", shard_html_dir.display()),
-                    })?;
-                    fs::write(shard_html_dir.join("index.html"), shard.html.as_bytes()).map_err(
-                        |e| HubError::InvalidMetadata {
-                            detail: format!("write {}/index.html: {e}", shard.shard.shard_id),
-                        },
+                    ensure_safe_dir_nofollow(&shard_html_dir)?;
+                    let html_label = format!("{}/index.html", shard.shard.shard_id);
+                    write_atomic_nofollow(
+                        &shard_html_dir.join("index.html"),
+                        shard.html.as_bytes(),
+                        &html_label,
                     )?;
                 }
                 for pkg in &mp.packages {
                     let pkg_dir = out_dir.join("p").join(&pkg.slug);
-                    fs::create_dir_all(&pkg_dir).map_err(|e| HubError::InvalidMetadata {
-                        detail: format!("mkdir {}: {e}", pkg_dir.display()),
-                    })?;
-                    fs::write(pkg_dir.join("index.html"), pkg.html.as_bytes()).map_err(|e| {
-                        HubError::InvalidMetadata {
-                            detail: format!("write p/{}/index.html: {e}", pkg.slug),
-                        }
-                    })?;
+                    ensure_safe_dir_nofollow(&pkg_dir)?;
+                    let pkg_label = format!("p/{}/index.html", pkg.slug);
+                    write_atomic_nofollow(
+                        &pkg_dir.join("index.html"),
+                        pkg.html.as_bytes(),
+                        &pkg_label,
+                    )?;
                 }
             }
             SiteMode::App => {
                 for shard in &mp.shards {
                     let shard_json_path = shards_dir.join(format!("{}.json", shard.shard.shard_id));
-                    fs::write(&shard_json_path, &shard.json_bytes).map_err(|e| {
-                        HubError::InvalidMetadata {
-                            detail: format!("write {}: {e}", shard_json_path.display()),
-                        }
-                    })?;
+                    let shard_label = shard_json_path.display().to_string();
+                    write_atomic_nofollow(&shard_json_path, &shard.json_bytes, &shard_label)?;
                 }
             }
         }
@@ -1344,7 +1458,9 @@ pub fn emit_static_site_dir_with_fonts(
 
 #[cfg(test)]
 mod tests {
-    use super::format_rfc3339_utc;
+    use super::{format_rfc3339_utc, write_atomic_nofollow};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn format_rfc3339_utc_handles_epoch_leap_day_and_future_dates() {
@@ -1352,5 +1468,37 @@ mod tests {
         assert_eq!(format_rfc3339_utc(-5), "1970-01-01T00:00:00Z");
         assert_eq!(format_rfc3339_utc(1_709_164_800), "2024-02-29T00:00:00Z");
         assert_eq!(format_rfc3339_utc(1_800_000_000), "2027-01-15T08:00:00Z");
+    }
+
+    #[test]
+    fn write_atomic_nofollow_writes_file_and_rejects_symlinks() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("srx-hub-publish-{}-{nanos}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let out = dir.join("nested").join("index.html");
+        if let Err(e) = write_atomic_nofollow(&out, b"<h1>ok</h1>", "index.html") {
+            panic!("write failed: {e}");
+        }
+        assert_eq!(fs::read(&out).ok().as_deref(), Some(&b"<h1>ok</h1>"[..]));
+
+        #[cfg(unix)]
+        {
+            let victim = dir.join("victim.txt");
+            if let Err(e) = fs::write(&victim, "keep") {
+                panic!("write victim: {e}");
+            }
+            let link = dir.join("link.html");
+            if let Err(e) = std::os::unix::fs::symlink(&victim, &link) {
+                panic!("symlink: {e}");
+            }
+            assert!(write_atomic_nofollow(&link, b"bad", "link.html").is_err());
+            assert_eq!(fs::read_to_string(&victim).ok().as_deref(), Some("keep"));
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
