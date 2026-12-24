@@ -1933,3 +1933,132 @@ fn cli_publish_with_fonts_dir_emits_woff_csp_and_consistent_css_hash() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn hub_gates_reject_manifests_that_clients_reject() {
+    use hub::ops::verify_catalog_artifacts;
+
+    let (mut root, root_sk, _cedar_sk, theme_sk, _wasi_sk) = fixture_root();
+    root.targets.insert(
+        HubArtifactClass::ModelWeight,
+        TufRoleDelegation {
+            threshold: 1,
+            key_ids: vec!["theme-1".to_owned()],
+        },
+    );
+    let rev = TufRevocationMetadata {
+        epoch: 1,
+        expires_utc_secs: 2_000_000_000,
+        revoked_key_ids: vec![],
+        revoked_manifest_sha256s: vec![],
+    };
+    let theme_bytes = b"[themes.demo]\npolarity = \"dark\"\n";
+    let theme = HubManifest {
+        schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
+        id: "themes/demo".to_owned(),
+        class: HubArtifactClass::Theme,
+        version: "1.0.0".to_owned(),
+        license_spdx: "MIT".to_owned(),
+        sha256: sha256_hex_lower(theme_bytes),
+        byte_size: theme_bytes.len() as u64,
+        chunk_size: 0,
+        chunk_sha256s: vec![],
+        mirrors: vec![MirrorLocator {
+            url: "https://hub.sharbh.dev/objects/themes/demo.toml".to_owned(),
+            commit_oid: None,
+            provider: "r2".to_owned(),
+        }],
+        canonical_chat_template: None,
+        is_blind_holdout: false,
+        wasi_capability_proof: None,
+    };
+    let mut userinfo_url = theme.clone();
+    userinfo_url.mirrors[0].url = "https://hub.sharbh.dev@evil.example/themes/demo.toml".to_owned();
+    let mut zero_width_version = theme.clone();
+    zero_width_version.version = "1.0.0\u{200B}".to_owned();
+    let mut pickle_weight = theme.clone();
+    pickle_weight.id = "weights/evil".to_owned();
+    pickle_weight.class = HubArtifactClass::ModelWeight;
+    pickle_weight.mirrors[0].url = "https://cdn.example/model.pkl".to_owned();
+
+    let base = std::env::temp_dir().join(format!("srx-hub-client-rules-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("themes")).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    std::fs::write(base.join("themes").join("demo.toml"), theme_bytes)
+        .unwrap_or_else(|e| panic!("write theme: {e}"));
+    let cat_path = base.join("catalog.json");
+    let catalog_check = |manifest: &HubManifest| {
+        let catalog = serde_json::json!({
+            "root_version": 1,
+            "snapshot_version": 1,
+            "timestamp_version": 1,
+            "revocation_epoch": 1,
+            "expires_utc_secs": 2000000000,
+            "root_key_ids": ["root-1"],
+            "target_delegations": {
+                "theme": {"threshold": 1, "key_ids": ["themes-1"]},
+                "model_weight": {"threshold": 1, "key_ids": ["weights-1"]}
+            },
+            "manifests": [manifest],
+        });
+        std::fs::write(
+            &cat_path,
+            serde_json::to_vec(&catalog).unwrap_or_else(|e| panic!("encode: {e}")),
+        )
+        .unwrap_or_else(|e| panic!("write catalog: {e}"));
+        verify_catalog_artifacts(&cat_path, &base)
+    };
+    let signed_verify = |manifest: &HubManifest| {
+        let mut tkeys = BTreeMap::new();
+        tkeys.insert(manifest.class, vec![("theme-1", &theme_sk)]);
+        let mut tvers = BTreeMap::new();
+        tvers.insert(manifest.class, 1);
+        let snap = build_signed_hub_snapshot(
+            &root,
+            &rev,
+            std::slice::from_ref(manifest),
+            &HubSnapshotVersions {
+                generated_utc_secs: 1_800_000_000,
+                expires_utc_secs: 2_000_000_000,
+                timestamp_version: 1,
+                snapshot_version: 1,
+                targets_versions: tvers,
+            },
+            &HubSnapshotSigningKeys {
+                root: vec![("root-1", &root_sk)],
+                timestamp: vec![("root-1", &root_sk)],
+                snapshot: vec![("root-1", &root_sk)],
+                revocation: vec![("root-1", &root_sk)],
+                targets: tkeys,
+            },
+        )
+        .unwrap_or_else(|e| panic!("build snapshot: {e}"));
+        let snap_json = serde_json::to_vec(&snap).unwrap_or_default();
+        verify_static_hub_snapshot(
+            &snap_json,
+            &root,
+            &TufClientState::default(),
+            1_800_000_001,
+            HubVerifyOptions::default(),
+        )
+    };
+
+    assert!(catalog_check(&theme).is_ok());
+    assert!(signed_verify(&theme).is_ok());
+    for (name, manifest) in [
+        ("userinfo mirror URL", &userinfo_url),
+        ("U+200B in version", &zero_width_version),
+        (".pkl weight without chunk hashes", &pickle_weight),
+    ] {
+        assert!(
+            catalog_check(manifest).is_err(),
+            "catalog-check accepted {name}"
+        );
+        assert!(
+            signed_verify(manifest).is_err(),
+            "snapshot verify accepted {name}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}
