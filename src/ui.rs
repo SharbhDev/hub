@@ -511,6 +511,11 @@ details.listing summary .anchor{{text-decoration:none;color:var(--muted);margin-
 .detail-hero .lead{{margin:0;max-width:66ch}}\n\
 .listing-actions{{margin-top:.85rem;display:flex;flex-wrap:wrap;gap:.5rem}}\n\
 .btn-sm{{min-height:34px;padding:0 .82rem;font-size:.82rem;border-radius:var(--pill)}}\n\
+.mirror-list{{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.4rem}}\n\
+.mirror-list li{{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem}}\n\
+.source-panel{{border:1px solid var(--bd);border-radius:var(--r-md);background:var(--panel);overflow:hidden;margin:.85rem 0 1.8rem;box-shadow:var(--sh-md)}}\n\
+.source-bar{{display:flex;flex-wrap:wrap;justify-content:space-between;gap:.5rem;padding:.58rem .95rem;background:var(--elev);border-bottom:1px solid var(--bd);font-family:var(--mono);font-size:.78rem;color:var(--muted)}}\n\
+.source-code{{margin:0;padding:1rem 1.05rem;overflow-x:auto;max-height:34rem;font-family:var(--mono);font-size:.82rem;line-height:1.55;color:var(--prose);background:var(--band);white-space:pre}}\n\
 .site-footer{{border-top:1px solid var(--bd);background:var(--band);margin-top:auto}}\n\
 .footer-cols{{max-width:1280px;margin:0 auto;padding:2.4rem clamp(14px,3.4vw,24px) 1.7rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:1.6rem}}\n\
 .footer-col h4{{margin:0 0 .7rem;font-family:var(--mono);font-size:.73rem;text-transform:uppercase;letter-spacing:.1em;color:var(--ac-hi)}}\n\

@@ -8,7 +8,7 @@ use hub::dsse::TufRoleDelegation;
 use hub::marketplace::{CatalogListingMeta, HubBrand, SiteMode, build_marketplace_shards_for_site};
 use hub::ops::{
     generate_signing_key_file, pack_signing_keys_json, presign_from_env,
-    publish_catalog_from_files_with_options, verify_catalog_artifacts,
+    publish_catalog_from_files_with_artifacts, verify_catalog_artifacts,
 };
 use hub::publish::emit_static_site_dir;
 use hub::tuf::{
@@ -40,7 +40,7 @@ fn print_help() {
         "  srx-hub verify --snapshot <path> --root <path> [--shards-dir <dir>] [--allow-wasi-plugins] [--now-utc <secs>]"
     );
     println!(
-        "  srx-hub publish --catalog <path> --keys-dir <dir> --out <dir> [--brand <sharbh|shulni|prangri>] [--mode <hub|market|app>] [--now-utc <secs>]"
+        "  srx-hub publish --catalog <path> --keys-dir <dir> --out <dir> [--artifacts-dir <dir>] [--brand <sharbh|shulni|prangri>] [--mode <hub|market|app>] [--now-utc <secs>]"
     );
     println!(
         "  srx-hub presign --host <host> --path </bucket/key> [--region auto] --amz-date <YYYYMMDDTHHMMSSZ> [--expires <secs>]"
@@ -211,6 +211,7 @@ fn main() -> ExitCode {
         "publish" => {
             let mut catalog: Option<PathBuf> = None;
             let mut keys_dir: Option<PathBuf> = None;
+            let mut artifacts_dir: Option<PathBuf> = None;
             let mut out_dir: Option<PathBuf> = None;
             let mut brand = HubBrand::Sharbh;
             let mut mode = SiteMode::Hub;
@@ -219,6 +220,7 @@ fn main() -> ExitCode {
                 match arg.as_str() {
                     "--catalog" => catalog = args.next().map(PathBuf::from),
                     "--keys-dir" => keys_dir = args.next().map(PathBuf::from),
+                    "--artifacts-dir" => artifacts_dir = args.next().map(PathBuf::from),
                     "--out" => out_dir = args.next().map(PathBuf::from),
                     "--brand" => {
                         let Some(raw) = args.next() else {
@@ -267,8 +269,14 @@ fn main() -> ExitCode {
                 eprintln!("error: --catalog, --keys-dir, and --out are required");
                 return ExitCode::FAILURE;
             };
-            match publish_catalog_from_files_with_options(
-                &cat_path, &kdir, &out, now_utc, brand, mode,
+            match publish_catalog_from_files_with_artifacts(
+                &cat_path,
+                &kdir,
+                artifacts_dir.as_deref(),
+                &out,
+                now_utc,
+                brand,
+                mode,
             ) {
                 Ok(bytes) => {
                     println!(

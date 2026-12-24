@@ -2,7 +2,8 @@
 
 use crate::dsse::TufRoleDelegation;
 use crate::marketplace::{
-    CatalogListingMeta, HubBrand, SiteMode, build_marketplace_shards_for_site,
+    CatalogListingMeta, HubBrand, PackageSourcePreview, SiteMode,
+    build_marketplace_shards_with_previews,
 };
 use crate::publish::emit_static_site_dir;
 use crate::sigv4::{SigV4Error, SigV4PresignRequest, presign_r2_get_url};
@@ -26,6 +27,36 @@ pub const R2_ACCESS_KEY_ENV: &str = "SRX_HUB_R2_ACCESS_KEY_ID";
 pub const R2_SECRET_KEY_ENV: &str = "SRX_HUB_R2_SECRET_ACCESS_KEY";
 pub const DEFAULT_CATALOG_KEY_IDS: [&str; 5] =
     ["evals-1", "policies-1", "root-1", "skills-1", "themes-1"];
+const MAX_SOURCE_PREVIEW_BYTES: usize = 16 * 1024;
+const MAX_STATIC_OBJECT_BYTES: u64 = 4 * 1024 * 1024;
+
+fn build_source_preview(rel_path: &str, bytes: &[u8]) -> Option<PackageSourcePreview> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let truncated = bytes.len() > MAX_SOURCE_PREVIEW_BYTES;
+    let slice = if truncated {
+        let mut end = MAX_SOURCE_PREVIEW_BYTES;
+        while end > 0
+            && end > MAX_SOURCE_PREVIEW_BYTES.saturating_sub(4)
+            && (bytes[end] & 0xC0) == 0x80
+        {
+            end -= 1;
+        }
+        &bytes[..end]
+    } else {
+        bytes
+    };
+    let text = std::str::from_utf8(slice).ok()?;
+    if text.chars().any(|c| c == '\0') {
+        return None;
+    }
+    Some(PackageSourcePreview {
+        rel_path: rel_path.to_owned(),
+        content: text.to_owned(),
+        truncated,
+    })
+}
 
 const fn default_one() -> u8 {
     1
@@ -302,6 +333,27 @@ pub fn publish_catalog_from_files_with_options(
     brand: HubBrand,
     mode: SiteMode,
 ) -> Result<usize, HubOpsError> {
+    publish_catalog_from_files_with_artifacts(
+        catalog_path,
+        keys_dir,
+        None,
+        out_dir,
+        now_utc,
+        brand,
+        mode,
+    )
+}
+
+/// Builds, self-verifies, and emits a branded static site, optionally publishing verified `/objects/` and source previews.
+pub fn publish_catalog_from_files_with_artifacts(
+    catalog_path: &Path,
+    keys_dir: &Path,
+    artifacts_dir: Option<&Path>,
+    out_dir: &Path,
+    now_utc: i64,
+    brand: HubBrand,
+    mode: SiteMode,
+) -> Result<usize, HubOpsError> {
     let _ = check_no_symlink(catalog_path)?;
     let _ = check_no_symlink(keys_dir)?;
     let raw = fs::read_to_string(catalog_path).map_err(|e| HubOpsError::Io {
@@ -372,7 +424,67 @@ pub fn publish_catalog_from_files_with_options(
         targets_versions.insert(*class, spec.snapshot_version);
     }
 
-    let marketplace = build_marketplace_shards_for_site(
+    let mut source_previews: BTreeMap<String, PackageSourcePreview> = BTreeMap::new();
+    let mut verified_objects: Vec<(String, Vec<u8>)> = Vec::new();
+    if let Some(art_dir) = artifacts_dir {
+        let dir_meta = check_no_symlink(art_dir)?;
+        if !dir_meta.file_type().is_dir() {
+            return Err(HubOpsError::Parse {
+                detail: format!("artifacts_dir '{}' must be a directory", art_dir.display()),
+            });
+        }
+        for manifest in &spec.manifests {
+            let Some(ext) = local_artifact_ext(manifest.class) else {
+                continue;
+            };
+            validate_catalog_manifest_id(&manifest.id, manifest.class)?;
+            let rel_path = format!("{}{ext}", manifest.id);
+            let art_path = art_dir.join(&rel_path);
+            let art_meta = check_no_symlink(&art_path)?;
+            if !art_meta.file_type().is_file() {
+                return Err(HubOpsError::Parse {
+                    detail: format!(
+                        "artifact '{}' must be a regular non-symlink file",
+                        art_path.display()
+                    ),
+                });
+            }
+            if art_meta.len() != manifest.byte_size {
+                return Err(HubOpsError::Parse {
+                    detail: format!(
+                        "size mismatch for '{}': got {} bytes, want {} bytes",
+                        art_path.display(),
+                        art_meta.len(),
+                        manifest.byte_size
+                    ),
+                });
+            }
+            let got_sha = stream_file_sha256_hex(&art_path)?;
+            if got_sha != manifest.sha256 {
+                return Err(HubOpsError::Parse {
+                    detail: format!(
+                        "sha256 mismatch for '{}': got {got_sha}, want {}",
+                        art_path.display(),
+                        manifest.sha256
+                    ),
+                });
+            }
+            if manifest.byte_size <= MAX_STATIC_OBJECT_BYTES {
+                let bytes = fs::read(&art_path).map_err(|e| HubOpsError::Io {
+                    path: art_path.display().to_string(),
+                    detail: e.to_string(),
+                })?;
+                if let Some(preview) = build_source_preview(&rel_path, &bytes) {
+                    source_previews.insert(manifest.id.clone(), preview);
+                }
+                if mode == SiteMode::Hub {
+                    verified_objects.push((rel_path, bytes));
+                }
+            }
+        }
+    }
+
+    let marketplace = build_marketplace_shards_with_previews(
         &spec.tap_id,
         &spec.manifests,
         &spec.listings,
@@ -382,6 +494,7 @@ pub fn publish_catalog_from_files_with_options(
         spec.revocation_epoch,
         brand,
         mode,
+        &source_previews,
     )?;
     let shard_digests: Vec<HubDisplayShardDigest> = marketplace
         .shards
@@ -447,14 +560,24 @@ pub fn publish_catalog_from_files_with_options(
         )?;
     }
 
-    Ok(emit_static_site_dir(
-        out_dir,
-        &root,
-        &snap,
-        Some(&marketplace),
-        brand,
-        mode,
-    )?)
+    let written = emit_static_site_dir(out_dir, &root, &snap, Some(&marketplace), brand, mode)?;
+    if mode == SiteMode::Hub && !verified_objects.is_empty() {
+        let objects_root = out_dir.join("objects");
+        for (rel_path, bytes) in verified_objects {
+            let dest = objects_root.join(&rel_path);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).map_err(|e| HubOpsError::Io {
+                    path: parent.display().to_string(),
+                    detail: e.to_string(),
+                })?;
+            }
+            fs::write(&dest, &bytes).map_err(|e| HubOpsError::Io {
+                path: dest.display().to_string(),
+                detail: e.to_string(),
+            })?;
+        }
+    }
+    Ok(written)
 }
 
 /// Generates a SigV4 presigned `GET` URL reading R2 credentials strictly from environment vars.

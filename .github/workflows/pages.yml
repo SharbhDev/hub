@@ -103,10 +103,11 @@ jobs:
               cat_file="_catalog/catalog.json"
             fi
             if [ -n "$cat_file" ] && [ -n "${SRX_HUB_KEYS_JSON:-}" ]; then
+              art_dir=$(dirname "$cat_file")
               if [ -n "${NOW_UTC_INPUT:-}" ]; then
-                ./target/release/srx-hub publish --catalog "$cat_file" --keys-dir "$RUNNER_TEMP/hub-keys" --brand "$brand" --mode "$mode" --out "$out" --now-utc "$NOW_UTC_INPUT"
+                ./target/release/srx-hub publish --catalog "$cat_file" --keys-dir "$RUNNER_TEMP/hub-keys" --artifacts-dir "$art_dir" --brand "$brand" --mode "$mode" --out "$out" --now-utc "$NOW_UTC_INPUT"
               else
-                ./target/release/srx-hub publish --catalog "$cat_file" --keys-dir "$RUNNER_TEMP/hub-keys" --brand "$brand" --mode "$mode" --out "$out"
+                ./target/release/srx-hub publish --catalog "$cat_file" --keys-dir "$RUNNER_TEMP/hub-keys" --artifacts-dir "$art_dir" --brand "$brand" --mode "$mode" --out "$out"
               fi
             else
               ./target/release/srx-hub demo-publish --brand "$brand" --mode "$mode" --out "$out"
@@ -151,6 +152,12 @@ jobs:
             if [ "$mode" != "app" ]; then
               ls "${out}/shards/"*.json >/dev/null
             fi
+            if [ "$mode" = "hub" ] && [ -d "${out}/objects" ]; then
+              if ! find "${out}/objects" -type f | grep -q .; then
+                echo "${proj}: Empty /objects directory detected" >&2
+                exit 1
+              fi
+            fi
             if find "$out" -type f \( -name "*.js" -o -name "*.wasm" \) | grep -q .; then
               echo "${proj}: Forbidden .js or .wasm file detected" >&2
               exit 1
@@ -160,7 +167,25 @@ jobs:
                 echo "${proj}: Forbidden <script tag detected in $f" >&2
                 exit 1
               fi
-              if grep -qi "style=" "$f"; then
+              html_shell=$(awk '{
+                line = $0
+                while (in_pre) {
+                  pos = index(line, "</pre>")
+                  if (pos == 0) { next }
+                  line = substr(line, pos + 6)
+                  in_pre = 0
+                }
+                out = ""
+                while ((start = index(line, "<pre class=\"source-code\">")) > 0) {
+                  out = out substr(line, 1, start - 1)
+                  rest = substr(line, start + 25)
+                  end = index(rest, "</pre>")
+                  if (end == 0) { in_pre = 1; line = ""; break }
+                  line = substr(rest, end + 6)
+                }
+                print out line
+              }' "$f")
+              if grep -qi "style=" <<< "$html_shell"; then
                 echo "${proj}: Forbidden inline style= attribute detected in $f" >&2
                 exit 1
               fi
@@ -203,7 +228,7 @@ jobs:
           EOF
             out="${DIST_DIR}/${proj}"
             ./target/release/srx-hub catalog-check --catalog "$cat_file" --artifacts-dir _catalog
-            ./target/release/srx-hub publish --catalog "$cat_file" --keys-dir "$KEYS_DIR" --brand "$brand" --mode "$mode" --out "$out" --now-utc 1800000000
+            ./target/release/srx-hub publish --catalog "$cat_file" --keys-dir "$KEYS_DIR" --artifacts-dir _catalog --brand "$brand" --mode "$mode" --out "$out" --now-utc 1800000000
             ./target/release/srx-hub verify --snapshot "${out}/snapshot.json" --root "${out}/root.json" --shards-dir "${out}/shards"
             if find "$out" -type f \( -name "*.js" -o -name "*.wasm" \) | grep -q .; then
               echo "${proj} (catalog dry-run): Forbidden .js or .wasm file detected" >&2
@@ -365,15 +390,43 @@ jobs:
                   pkg_url=""
                   ;;
               esac
+              case "$url" in
+                https://hub.sharbh.dev/)
+                  obj_url="${url}objects/themes/aranya.toml"
+                  ;;
+                https://hub.shulni.dev/)
+                  obj_url="${url}objects/themes/shulni.toml"
+                  ;;
+                https://hub.prangri.dev/)
+                  obj_url="${url}objects/themes/prangri.toml"
+                  ;;
+                *)
+                  obj_url=""
+                  ;;
+              esac
+              if [ -n "$obj_url" ]; then
+                obj_hdrs=$(curl -sSI "$obj_url")
+                grep -qiE "^HTTP/.* 200" <<< "$obj_hdrs"
+                grep -qi "x-content-type-options: nosniff" <<< "$obj_hdrs"
+                echo "Verified signed object mirror ${obj_url}"
+              fi
               if [ -n "$pkg_url" ]; then
                 pkg_hdrs=$(curl -sSI "$pkg_url")
                 grep -qiE "^HTTP/.* 200" <<< "$pkg_hdrs"
                 grep -qi "connect-src 'none'" <<< "$pkg_hdrs"
                 pkg_body=$(curl -fsSL "$pkg_url")
                 grep -q "srx plugin add" <<< "$pkg_body"
+                grep -q "Verified Signed Source" <<< "$pkg_body"
                 ! grep -qi "<script" <<< "$pkg_body"
                 ! grep -qi 'style="' <<< "$pkg_body"
                 echo "Verified package detail ${pkg_url}"
+              fi
+              if [ "$url" = "https://market.sharbh.dev/" ]; then
+                pol_body=$(curl -fsSL "${url}p/policies-cedar-airgap-default/")
+                grep -q "Verified Signed Source" <<< "$pol_body"
+                grep -q "forbid(" <<< "$pol_body"
+                ! grep -qi "<script" <<< "$pol_body"
+                echo "Verified policy source preview on market.sharbh.dev"
               fi
               code404=$(curl -sS -o /dev/null -w "%{http_code}" "${url}__nonexistent-probe__")
               echo "${url}__nonexistent-probe__ -> HTTP ${code404}"

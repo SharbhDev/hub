@@ -170,6 +170,14 @@ pub struct GeneratedDisplayShard {
     pub digest: HubDisplayShardDigest,
 }
 
+/// Verified UTF-8 artifact preview rendered on a `0 B JS` package detail page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageSourcePreview {
+    pub rel_path: String,
+    pub content: String,
+    pub truncated: bool,
+}
+
 /// One generated dedicated `0 B JS` package detail page emitted under `/p/<slug>/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneratedPackagePage {
@@ -350,6 +358,8 @@ fn render_package_detail_html(
     slug: &str,
     facet: &str,
     shard_id: &str,
+    mirrors: &[(&str, &str)],
+    source_preview: Option<&PackageSourcePreview>,
     related: &[(&HubDisplayRow, &str)],
     root_version: u64,
     snapshot_version: u64,
@@ -462,6 +472,42 @@ fn render_package_detail_html(
             escape_html(&facet_label),
         )
     };
+    let mirrors_row = if mirrors.is_empty() {
+        String::new()
+    } else {
+        let mut items = String::new();
+        for (provider, url) in mirrors {
+            items.push_str(&format!(
+                "<li><span class=\"badge\">{}</span> <a href=\"{}\" rel=\"noopener noreferrer\"><code>{}</code></a></li>",
+                escape_html(provider),
+                escape_html(url),
+                escape_html(url),
+            ));
+        }
+        format!("<dt>Signed Mirrors</dt><dd><ul class=\"mirror-list\">{items}</ul></dd>")
+    };
+    let source_section = match source_preview {
+        Some(preview) => {
+            let trunc_note = if preview.truncated {
+                "<p class=\"meta\">Preview truncated to first 16 KiB. Download the full signed artifact from a mirror above.</p>\n"
+            } else {
+                ""
+            };
+            format!(
+                "<div class=\"section-head\"><div><h2>Verified Signed Source</h2><p>Exact SHA-256-verified artifact bytes published at <code>objects/{}</code>.</p></div></div>\n\
+<div class=\"source-panel\">\n\
+<div class=\"source-bar\"><span>{}</span><span>{} B &middot; SHA-256 Verified</span></div>\n\
+<pre class=\"source-code\"><code>{}</code></pre>\n\
+</div>\n\
+{trunc_note}",
+                escape_html(&preview.rel_path),
+                escape_html(&preview.rel_path),
+                row.byte_size,
+                escape_html(&preview.content),
+            )
+        }
+        None => String::new(),
+    };
     let css_href = format!("/{}", crate::ui::css_asset_filename(brand));
     let body = format!(
         "<nav class=\"breadcrumb\" aria-label=\"Breadcrumb\">{breadcrumb_html}</nav>\n\
@@ -491,8 +537,10 @@ fn render_package_detail_html(
 <dt>Snapshot</dt><dd>v{snapshot_version}</dd>\
 <dt>CRL Epoch</dt><dd>e{revocation_epoch}</dd>\
 <dt>Security Posture</dt><dd>AirgapLocal default &middot; DSSE v1 Ed25519 &middot; 0 B JS &middot; 0 Zone 0 startup tokens</dd>\
+{mirrors_row}\
 <dt>Shard JSON</dt><dd><a href=\"{shard_json_href}\"><code>shards/{}.json</code></a></dd>\
 </dl>\n\
+{source_section}\
 {related_section}",
         escape_html(&facet_label),
         escape_html(&row.version),
@@ -987,6 +1035,34 @@ pub fn build_marketplace_shards_for_site(
     brand: HubBrand,
     mode: SiteMode,
 ) -> Result<GeneratedMarketplace, HubError> {
+    build_marketplace_shards_with_previews(
+        tap_id,
+        manifests,
+        listings,
+        revoked_manifest_sha256s,
+        root_version,
+        snapshot_version,
+        revocation_epoch,
+        brand,
+        mode,
+        &BTreeMap::new(),
+    )
+}
+
+/// Generates display shards, `0 B JS` HTML marketplace pages, and package detail pages with optional verified source previews.
+#[allow(clippy::too_many_arguments)]
+pub fn build_marketplace_shards_with_previews(
+    tap_id: &str,
+    manifests: &[HubManifest],
+    listings: &[CatalogListingMeta],
+    revoked_manifest_sha256s: &[String],
+    root_version: u64,
+    snapshot_version: u64,
+    revocation_epoch: u64,
+    brand: HubBrand,
+    mode: SiteMode,
+    source_previews: &BTreeMap<String, PackageSourcePreview>,
+) -> Result<GeneratedMarketplace, HubError> {
     if !is_valid_tap_id(tap_id) {
         return Err(HubError::InvalidMetadata {
             detail: format!("invalid marketplace tap_id '{tap_id}'"),
@@ -1020,6 +1096,7 @@ pub fn build_marketplace_shards_for_site(
     }
 
     let mut manifest_ids = BTreeSet::new();
+    let mut mirrors_by_id: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
     let mut by_facet: BTreeMap<String, Vec<HubDisplayRow>> = BTreeMap::new();
 
     for manifest in manifests {
@@ -1028,6 +1105,13 @@ pub fn build_marketplace_shards_for_site(
                 detail: format!("duplicate manifest id '{}'", manifest.id),
             });
         }
+        let mirrors: Vec<(&str, &str)> = manifest
+            .mirrors
+            .iter()
+            .filter(|m| m.url.starts_with("https://"))
+            .map(|m| (m.provider.as_str(), m.url.as_str()))
+            .collect();
+        mirrors_by_id.insert(manifest.id.as_str(), mirrors);
         let meta = meta_by_id.get(manifest.id.as_str()).copied();
         let is_revoked = revoked.contains(manifest.sha256.as_str());
         let status = if is_revoked {
@@ -1226,11 +1310,18 @@ pub fn build_marketplace_shards_for_site(
                 .filter(|(r, _)| r.id != row.id)
                 .take(4)
                 .collect();
+            let mirrors = mirrors_by_id
+                .get(row.id.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let preview = source_previews.get(&row.id);
             let html = render_package_detail_html(
                 row,
                 slug,
                 facet,
                 &gen_shard.shard.shard_id,
+                mirrors,
+                preview,
                 &related,
                 root_version,
                 snapshot_version,

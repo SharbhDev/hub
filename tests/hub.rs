@@ -1581,3 +1581,210 @@ fn cli_catalog_check_verifies_digests_and_rejects_tamper_and_holdouts() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn cli_publish_with_artifacts_dir_emits_objects_source_preview_and_rejects_tamper() {
+    use sha2::{Digest, Sha256};
+
+    let hex32 = |bytes: &[u8]| -> String {
+        let d: [u8; 32] = Sha256::digest(bytes).into();
+        d.iter().map(|b| format!("{b:02x}")).collect()
+    };
+
+    let base = std::env::temp_dir().join(format!("srx-hub-objects-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let art_dir = base.join("artifacts");
+    let keys_dir = base.join("keys");
+    let hub_out = base.join("hub-out");
+    let market_out = base.join("market-out");
+    std::fs::create_dir_all(art_dir.join("themes")).unwrap_or_else(|e| panic!("mkdir themes: {e}"));
+    std::fs::create_dir_all(art_dir.join("policies-cedar"))
+        .unwrap_or_else(|e| panic!("mkdir policies: {e}"));
+
+    let theme_bytes = b"[themes.demo]\npolarity = \"dark\"\naccent = \"#EA580C\"\n";
+    let policy_bytes = b"forbid(\n  principal,\n  action == Action::\"net\",\n  resource\n);\n";
+    let theme_path = art_dir.join("themes").join("demo.toml");
+    let policy_path = art_dir.join("policies-cedar").join("demo.cedar");
+    std::fs::write(&theme_path, theme_bytes).unwrap_or_else(|e| panic!("write theme: {e}"));
+    std::fs::write(&policy_path, policy_bytes).unwrap_or_else(|e| panic!("write policy: {e}"));
+
+    let bin = env!("CARGO_BIN_EXE_srx-hub");
+    for key_id in ["root-1", "themes-1", "policies-1"] {
+        let out = std::process::Command::new(bin)
+            .args(["keygen", "--keys-dir"])
+            .arg(&keys_dir)
+            .args(["--key-id", key_id])
+            .output()
+            .unwrap_or_else(|e| panic!("keygen {key_id}: {e}"));
+        assert!(
+            out.status.success(),
+            "keygen {key_id} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let catalog = serde_json::json!({
+        "root_version": 1,
+        "snapshot_version": 1,
+        "timestamp_version": 1,
+        "revocation_epoch": 1,
+        "expires_utc_secs": 2000000000,
+        "root_threshold": 1,
+        "root_key_ids": ["root-1"],
+        "target_delegations": {
+            "theme": {"threshold": 1, "key_ids": ["themes-1"]},
+            "cedar_policy_pack": {"threshold": 1, "key_ids": ["policies-1"]}
+        },
+        "tap_id": "hub",
+        "listings": [
+            {"id": "themes/demo", "summary": "Demo theme.", "status": "active"},
+            {"id": "policies-cedar/demo", "summary": "Demo Airgap policy.", "status": "active"}
+        ],
+        "manifests": [
+            {
+                "schema_version": 1,
+                "id": "themes/demo",
+                "class": "theme",
+                "version": "0.0.1",
+                "license_spdx": "Apache-2.0",
+                "sha256": hex32(theme_bytes),
+                "byte_size": theme_bytes.len(),
+                "chunk_size": 0,
+                "chunk_sha256s": [],
+                "mirrors": [
+                    {"url": "https://hub.sharbh.dev/objects/themes/demo.toml", "commit_oid": null, "provider": "r2"},
+                    {"url": "https://raw.githubusercontent.com/SharbhDev/catalog/main/themes/demo.toml", "commit_oid": null, "provider": "github"}
+                ],
+                "canonical_chat_template": null,
+                "is_blind_holdout": false
+            },
+            {
+                "schema_version": 1,
+                "id": "policies-cedar/demo",
+                "class": "cedar_policy_pack",
+                "version": "0.0.1",
+                "license_spdx": "Apache-2.0",
+                "sha256": hex32(policy_bytes),
+                "byte_size": policy_bytes.len(),
+                "chunk_size": 0,
+                "chunk_sha256s": [],
+                "mirrors": [
+                    {"url": "https://hub.sharbh.dev/objects/policies-cedar/demo.cedar", "commit_oid": null, "provider": "r2"}
+                ],
+                "canonical_chat_template": null,
+                "is_blind_holdout": false
+            }
+        ]
+    });
+    let cat_path = base.join("catalog.json");
+    std::fs::write(
+        &cat_path,
+        serde_json::to_vec_pretty(&catalog).unwrap_or_else(|e| panic!("encode: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("write cat: {e}"));
+
+    // 1. Hub mode emits /objects/ + source previews + mirror links.
+    let hub_pub = std::process::Command::new(bin)
+        .args(["publish", "--catalog"])
+        .arg(&cat_path)
+        .args(["--keys-dir"])
+        .arg(&keys_dir)
+        .args(["--artifacts-dir"])
+        .arg(&art_dir)
+        .args([
+            "--brand",
+            "sharbh",
+            "--mode",
+            "hub",
+            "--now-utc",
+            "1800000000",
+            "--out",
+        ])
+        .arg(&hub_out)
+        .output()
+        .unwrap_or_else(|e| panic!("publish hub: {e}"));
+    assert!(
+        hub_pub.status.success(),
+        "publish hub failed: {}",
+        String::from_utf8_lossy(&hub_pub.stderr)
+    );
+    assert_eq!(
+        std::fs::read(hub_out.join("objects/themes/demo.toml"))
+            .unwrap_or_else(|e| panic!("read obj theme: {e}")),
+        theme_bytes
+    );
+    assert_eq!(
+        std::fs::read(hub_out.join("objects/policies-cedar/demo.cedar"))
+            .unwrap_or_else(|e| panic!("read obj policy: {e}")),
+        policy_bytes
+    );
+    let hub_pkg =
+        std::fs::read_to_string(hub_out.join("marketplace/p/policies-cedar-demo/index.html"))
+            .unwrap_or_else(|e| panic!("read hub pkg: {e}"));
+    assert!(hub_pkg.contains("Verified Signed Source"));
+    assert!(hub_pkg.contains("https://hub.sharbh.dev/objects/policies-cedar/demo.cedar"));
+    assert!(hub_pkg.contains("forbid("));
+    assert!(!hub_pkg.to_ascii_lowercase().contains("<script"));
+    assert!(!hub_pkg.to_ascii_lowercase().contains("style="));
+
+    // 2. Market mode renders source previews + mirror links without duplicating /objects/.
+    let market_pub = std::process::Command::new(bin)
+        .args(["publish", "--catalog"])
+        .arg(&cat_path)
+        .args(["--keys-dir"])
+        .arg(&keys_dir)
+        .args(["--artifacts-dir"])
+        .arg(&art_dir)
+        .args([
+            "--brand",
+            "sharbh",
+            "--mode",
+            "market",
+            "--now-utc",
+            "1800000000",
+            "--out",
+        ])
+        .arg(&market_out)
+        .output()
+        .unwrap_or_else(|e| panic!("publish market: {e}"));
+    assert!(
+        market_pub.status.success(),
+        "publish market failed: {}",
+        String::from_utf8_lossy(&market_pub.stderr)
+    );
+    assert!(!market_out.join("objects").exists());
+    let market_pkg = std::fs::read_to_string(market_out.join("p/policies-cedar-demo/index.html"))
+        .unwrap_or_else(|e| panic!("read market pkg: {e}"));
+    assert!(market_pkg.contains("Verified Signed Source"));
+    assert!(market_pkg.contains("forbid("));
+    assert!(market_pkg.contains("Signed Mirrors"));
+    assert!(!market_pkg.to_ascii_lowercase().contains("<script"));
+    assert!(!market_pkg.to_ascii_lowercase().contains("style="));
+
+    // 3. 1-byte tamper fails closed.
+    let mut tampered = policy_bytes.to_vec();
+    tampered.push(b' ');
+    std::fs::write(&policy_path, tampered).unwrap_or_else(|e| panic!("tamper: {e}"));
+    let bad_pub = std::process::Command::new(bin)
+        .args(["publish", "--catalog"])
+        .arg(&cat_path)
+        .args(["--keys-dir"])
+        .arg(&keys_dir)
+        .args(["--artifacts-dir"])
+        .arg(&art_dir)
+        .args([
+            "--brand",
+            "sharbh",
+            "--mode",
+            "hub",
+            "--now-utc",
+            "1800000000",
+            "--out",
+        ])
+        .arg(base.join("bad-out"))
+        .output()
+        .unwrap_or_else(|e| panic!("publish tamper: {e}"));
+    assert!(!bad_pub.status.success());
+
+    let _ = std::fs::remove_dir_all(&base);
+}
