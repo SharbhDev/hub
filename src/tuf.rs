@@ -646,6 +646,75 @@ fn is_valid_capability(cap: &str) -> bool {
     false
 }
 
+fn is_valid_https_wasi_mirror_url(raw: &str) -> bool {
+    const MAX_MIRROR_URL_BYTES: usize = 2048;
+    if raw.len() > MAX_MIRROR_URL_BYTES
+        || raw.contains('\\')
+        || raw
+            .chars()
+            .any(|c| c == '\0' || c.is_control() || c.is_whitespace() || is_invisible_format(c))
+    {
+        return false;
+    }
+    let Some(rest) = raw.strip_prefix("https://") else {
+        return false;
+    };
+    let Some(slash_idx) = rest.find('/') else {
+        return false;
+    };
+    let authority = &rest[..slash_idx];
+    if authority.is_empty() || authority.contains('@') || authority.contains(['?', '#']) {
+        return false;
+    }
+    let (host, port_opt) = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = after_open.split_once(']') else {
+            return false;
+        };
+        if ipv6.is_empty() || !ipv6.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
+            return false;
+        }
+        let port = if tail.is_empty() {
+            None
+        } else if let Some(p) = tail.strip_prefix(':') {
+            Some(p)
+        } else {
+            return false;
+        };
+        (ipv6, port)
+    } else if let Some((h, p)) = authority.split_once(':') {
+        (h, Some(p))
+    } else {
+        (authority, None)
+    };
+    if !authority.starts_with('[')
+        && (host.is_empty()
+            || host.starts_with('-')
+            || host.starts_with('.')
+            || host.ends_with('.')
+            || host.ends_with('-')
+            || host.contains("..")
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'))
+    {
+        return false;
+    }
+    if let Some(port_str) = port_opt {
+        if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        if !port_str.parse::<u16>().is_ok_and(|p| p > 0) {
+            return false;
+        }
+    }
+    let path_only = rest[slash_idx..]
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    !path_only.split('/').any(|seg| seg == "..") && path_only.ends_with(".wasm")
+}
+
 /// Validates a `WASI 0.3` plugin's [`WasiCapabilityProof`] and `.wasm` mirror URLs.
 pub fn validate_wasi_manifest(manifest: &HubManifest) -> Result<(), HubError> {
     let Some(proof) = &manifest.wasi_capability_proof else {
@@ -712,19 +781,13 @@ pub fn validate_wasi_manifest(manifest: &HubManifest) -> Result<(), HubError> {
         });
     }
     for mirror in &manifest.mirrors {
-        let path_only = mirror
-            .url
-            .strip_prefix("https://")
-            .and_then(|r| r.find('/').map(|idx| &r[idx..]))
-            .unwrap_or("")
-            .split(['?', '#'])
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if !path_only.ends_with(".wasm") {
+        if !is_valid_https_wasi_mirror_url(&mirror.url) {
             return Err(HubError::InvalidWasiCapabilityProof {
                 id: manifest.id.clone(),
-                detail: format!("WASI plugin mirror '{}' must end with .wasm", mirror.url),
+                detail: format!(
+                    "WASI plugin mirror '{}' must be a valid https:// URL ending with .wasm",
+                    mirror.url
+                ),
             });
         }
     }
@@ -1117,4 +1180,39 @@ pub fn build_signed_hub_snapshot_with_shards(
         targets_envelopes,
         manifest_envelopes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_valid_https_wasi_mirror_url;
+
+    #[test]
+    fn wasi_mirror_url_rejects_empty_host_userinfo_backslash_bidi_traversal_and_bad_ports() {
+        assert!(is_valid_https_wasi_mirror_url(
+            "https://hub.sharbh.dev/objects/plugin.wasm"
+        ));
+        assert!(is_valid_https_wasi_mirror_url(
+            "https://mirror.example.com:8443/v1/plugin.wasm?v=1"
+        ));
+        assert!(is_valid_https_wasi_mirror_url(
+            "https://[::1]:443/objects/plugin.wasm"
+        ));
+        for bad in [
+            "http://hub.sharbh.dev/objects/plugin.wasm",
+            "https:///plugin.wasm",
+            "https://user:pass@hub.sharbh.dev/plugin.wasm",
+            "https://evil.example\\@hub.sharbh.dev/plugin.wasm",
+            "https://hub.sharbh.dev/../plugin.wasm",
+            "https://hub.sharbh.dev/\u{202E}plugin.wasm",
+            "https://hub.sharbh.dev/a\nb/plugin.wasm",
+            "https://hub.sharbh.dev:0/plugin.wasm",
+            "https://hub.sharbh.dev:+443/plugin.wasm",
+            "https://hub.sharbh.dev/objects/plugin.tar.zst",
+        ] {
+            assert!(
+                !is_valid_https_wasi_mirror_url(bad),
+                "WASI mirror URL must reject: {bad:?}"
+            );
+        }
+    }
 }
