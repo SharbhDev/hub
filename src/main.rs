@@ -21,9 +21,124 @@ use hub::tuf::{
 };
 use hub::webseed::{BEP52_BLOCK_BYTES, hash_file_bep52};
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, OpenOptions};
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+const HUB_MAX_ROOT_METADATA_BYTES: usize = 512 * 1024;
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const UNIX_O_NOFOLLOW: i32 = 0o100000;
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0o400000;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0o4000;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
+fn read_regular_file_capped_nofollow(
+    path: &Path,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    let pre =
+        fs::symlink_metadata(path).map_err(|e| format!("stat {label} {}: {e}", path.display()))?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+        return Err(format!(
+            "{label} {} must be a regular non-symlink file",
+            path.display()
+        ));
+    }
+    if pre.len() > max_bytes as u64 {
+        return Err(format!(
+            "{label} exceeds {max_bytes} bytes ({} bytes)",
+            pre.len()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("open {label} {}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("fstat {label} {}: {e}", path.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!(
+            "{label} {} must be a regular non-symlink file",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if (meta.dev(), meta.ino()) != (pre.dev(), pre.ino()) {
+            return Err(format!("{label} {} changed during open", path.display()));
+        }
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(format!(
+            "{label} exceeds {max_bytes} bytes ({} bytes)",
+            meta.len()
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("read {label} {}: {e}", path.display()))?;
+    if buf.len() > max_bytes {
+        return Err(format!("{label} exceeds {max_bytes} bytes"));
+    }
+    Ok(buf)
+}
 
 fn key_hex(sk: &SigningKey) -> String {
     sk.verifying_key()
@@ -94,21 +209,25 @@ fn main() -> ExitCode {
                 eprintln!("error: --snapshot and --root are required");
                 return ExitCode::FAILURE;
             };
-            let snap_bytes = match fs::read(&snap_path) {
-                Ok(b) if b.len() <= HUB_MAX_SNAPSHOT_BYTES => b,
-                Ok(b) => {
-                    eprintln!("error: snapshot exceeds 2 MiB ({} bytes)", b.len());
-                    return ExitCode::FAILURE;
-                }
+            let snap_bytes = match read_regular_file_capped_nofollow(
+                &snap_path,
+                HUB_MAX_SNAPSHOT_BYTES,
+                "snapshot",
+            ) {
+                Ok(b) => b,
                 Err(e) => {
-                    eprintln!("error: read snapshot: {e}");
+                    eprintln!("error: {e}");
                     return ExitCode::FAILURE;
                 }
             };
-            let root_bytes = match fs::read(&root_path) {
+            let root_bytes = match read_regular_file_capped_nofollow(
+                &root_path,
+                HUB_MAX_ROOT_METADATA_BYTES,
+                "root",
+            ) {
                 Ok(b) => b,
                 Err(e) => {
-                    eprintln!("error: read root: {e}");
+                    eprintln!("error: {e}");
                     return ExitCode::FAILURE;
                 }
             };
@@ -150,31 +269,14 @@ fn main() -> ExitCode {
                                 return ExitCode::FAILURE;
                             }
                             let shard_path = dir.join(format!("{}.json", digest.shard_id));
-                            let meta = match fs::symlink_metadata(&shard_path) {
-                                Ok(m) => m,
-                                Err(e) => {
-                                    eprintln!("error: stat shard {}: {e}", shard_path.display());
-                                    return ExitCode::FAILURE;
-                                }
-                            };
-                            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                                eprintln!(
-                                    "error: shard {} must be a regular non-symlink file",
-                                    shard_path.display()
-                                );
-                                return ExitCode::FAILURE;
-                            }
-                            if meta.len() > HUB_MAX_DISPLAY_SHARD_GZIP_BYTES as u64 {
-                                eprintln!(
-                                    "error: shard {} exceeds {HUB_MAX_DISPLAY_SHARD_GZIP_BYTES} bytes",
-                                    shard_path.display()
-                                );
-                                return ExitCode::FAILURE;
-                            }
-                            let bytes = match fs::read(&shard_path) {
+                            let bytes = match read_regular_file_capped_nofollow(
+                                &shard_path,
+                                HUB_MAX_DISPLAY_SHARD_GZIP_BYTES,
+                                "shard",
+                            ) {
                                 Ok(b) => b,
                                 Err(e) => {
-                                    eprintln!("error: read shard {}: {e}", shard_path.display());
+                                    eprintln!("error: {e}");
                                     return ExitCode::FAILURE;
                                 }
                             };
@@ -746,5 +848,42 @@ fn main() -> ExitCode {
             eprintln!("error: unknown command '{other}'");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_regular_file_capped_nofollow_enforces_cap_and_rejects_symlinks() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("srx-hub-cli-{}-{stamp}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        if let Err(e) = fs::create_dir_all(&dir) {
+            panic!("mkdir failed: {e}");
+        }
+        let f = dir.join("root.json");
+        if let Err(e) = fs::write(&f, b"{}") {
+            panic!("write failed: {e}");
+        }
+        assert_eq!(
+            read_regular_file_capped_nofollow(&f, 16, "root").ok(),
+            Some(b"{}".to_vec())
+        );
+        assert!(read_regular_file_capped_nofollow(&f, 1, "root").is_err());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.json");
+            if let Err(e) = std::os::unix::fs::symlink(&f, &link) {
+                panic!("symlink failed: {e}");
+            }
+            assert!(read_regular_file_capped_nofollow(&link, 16, "root").is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
