@@ -66,6 +66,14 @@ impl HubBrand {
         }
     }
 
+    pub const fn investors_url(self) -> &'static str {
+        match self {
+            Self::Sharbh => "https://sharbh.dev/investors/",
+            Self::Shulni => "https://shulni.dev/investors/",
+            Self::Prangri => "https://prangri.dev/investors/",
+        }
+    }
+
     pub const fn hub_url(self) -> &'static str {
         match self {
             Self::Sharbh => "https://hub.sharbh.dev/",

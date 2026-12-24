@@ -803,7 +803,8 @@ pub fn render_foundry_page(page: &FoundryPage<'_>) -> String {
         "<a href=\"{}\" rel=\"noopener noreferrer\">Website</a>\
 <a href=\"{}\"{}>Hub</a>\
 <a href=\"{}\"{}>Market</a>\
-<a href=\"{}\"{}>App</a>",
+<a href=\"{}\"{}>App</a>\
+<a href=\"{}\" rel=\"noopener noreferrer\">Investors</a>",
         page.brand.website_url(),
         page.brand.hub_url(),
         current_attr(page.mode == SiteMode::Hub),
@@ -811,6 +812,7 @@ pub fn render_foundry_page(page: &FoundryPage<'_>) -> String {
         current_attr(page.mode == SiteMode::Market),
         page.brand.app_url(),
         current_attr(page.mode == SiteMode::App),
+        page.brand.investors_url(),
     );
     let mut mobile_links = nav_links.clone();
     for other in HubBrand::ALL {
@@ -884,18 +886,21 @@ pub fn render_foundry_page(page: &FoundryPage<'_>) -> String {
 <footer class=\"site-footer\"><div class=\"footer-cols\">\n\
 <div class=\"footer-col\"><h4>Sharbh</h4><ul>\
 <li><a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">sharbh.dev</a></li>\
+<li><a href=\"https://sharbh.dev/investors/\" rel=\"noopener noreferrer\">Investors</a></li>\
 <li><a href=\"https://hub.sharbh.dev/\" rel=\"noopener noreferrer\">hub.sharbh.dev</a></li>\
 <li><a href=\"https://market.sharbh.dev/\" rel=\"noopener noreferrer\">market.sharbh.dev</a></li>\
 <li><a href=\"https://app.sharbh.dev/\" rel=\"noopener noreferrer\">app.sharbh.dev</a></li>\
 </ul></div>\n\
 <div class=\"footer-col\"><h4>Shulni</h4><ul>\
 <li><a href=\"https://shulni.dev/\" rel=\"noopener noreferrer\">shulni.dev</a></li>\
+<li><a href=\"https://shulni.dev/investors/\" rel=\"noopener noreferrer\">Investors</a></li>\
 <li><a href=\"https://hub.shulni.dev/\" rel=\"noopener noreferrer\">hub.shulni.dev</a></li>\
 <li><a href=\"https://market.shulni.dev/\" rel=\"noopener noreferrer\">market.shulni.dev</a></li>\
 <li><a href=\"https://app.shulni.dev/\" rel=\"noopener noreferrer\">app.shulni.dev</a></li>\
 </ul></div>\n\
 <div class=\"footer-col\"><h4>Prangri</h4><ul>\
 <li><a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">prangri.dev</a></li>\
+<li><a href=\"https://prangri.dev/investors/\" rel=\"noopener noreferrer\">Investors</a></li>\
 <li><a href=\"https://hub.prangri.dev/\" rel=\"noopener noreferrer\">hub.prangri.dev</a></li>\
 <li><a href=\"https://market.prangri.dev/\" rel=\"noopener noreferrer\">market.prangri.dev</a></li>\
 <li><a href=\"https://app.prangri.dev/\" rel=\"noopener noreferrer\">app.prangri.dev</a></li>\
