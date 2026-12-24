@@ -55,18 +55,33 @@ fn uri_encode_query_value(input: &str) -> String {
     out
 }
 
+fn is_valid_amz_date(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    b.len() == 16
+        && b[..8].iter().all(u8::is_ascii_digit)
+        && b[8] == b'T'
+        && b[9..15].iter().all(u8::is_ascii_digit)
+        && b[15] == b'Z'
+}
+
 /// Generates a deterministic SigV4 presigned `https://` `GET` URL (`UNSIGNED-PAYLOAD`).
 pub fn presign_r2_get_url(req: &SigV4PresignRequest<'_>) -> Result<String, SigV4Error> {
     if req.expires_secs == 0 || req.expires_secs > MAX_PRESIGN_EXPIRES_SECS {
         return Err(SigV4Error::InvalidExpiry);
     }
-    if req.host.is_empty() || req.host.contains(['/', '@', ' ', '?']) {
+    if req.host.is_empty()
+        || req.host.contains(['/', '@', ' ', '?'])
+        || req.host.chars().any(char::is_control)
+    {
         return Err(SigV4Error::InvalidField { field: "host" });
     }
-    if !req.path.starts_with('/') || req.path.contains(['?', '#', ' ']) {
+    if !req.path.starts_with('/')
+        || req.path.contains(['?', '#', ' '])
+        || req.path.chars().any(char::is_control)
+    {
         return Err(SigV4Error::InvalidField { field: "path" });
     }
-    if req.amz_date.len() != 16 || !req.amz_date.ends_with('Z') {
+    if !is_valid_amz_date(req.amz_date) {
         return Err(SigV4Error::InvalidField { field: "amz_date" });
     }
     let date_stamp = &req.amz_date[..8];
@@ -99,4 +114,46 @@ pub fn presign_r2_get_url(req: &SigV4PresignRequest<'_>) -> Result<String, SigV4
         "https://{}{}?{}&X-Amz-Signature={}",
         req.host, req.path, canonical_query, signature
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presign_rejects_multibyte_and_malformed_amz_date_without_panic() {
+        let secret = Zeroizing::new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_owned());
+        // 16 UTF-8 bytes ending in 'Z' where byte offset 8 splits a 4-byte character.
+        let multibyte_16 = "aaaaaaa\u{1F389}aaaaZ";
+        assert_eq!(multibyte_16.len(), 16);
+        let req_utf8 = SigV4PresignRequest {
+            host: "r2.example.invalid",
+            path: "/objects/model.bin",
+            region: "auto",
+            service: "s3",
+            access_key_id: "AKIAEXAMPLE",
+            secret_access_key: &secret,
+            amz_date: multibyte_16,
+            expires_secs: 300,
+        };
+        assert_eq!(
+            presign_r2_get_url(&req_utf8),
+            Err(SigV4Error::InvalidField { field: "amz_date" })
+        );
+
+        let req_injected = SigV4PresignRequest {
+            amz_date: "20260101\nX-Bad!Z",
+            ..req_utf8
+        };
+        assert_eq!(
+            presign_r2_get_url(&req_injected),
+            Err(SigV4Error::InvalidField { field: "amz_date" })
+        );
+
+        let req_ok = SigV4PresignRequest {
+            amz_date: "20261224T120000Z",
+            ..req_utf8
+        };
+        assert!(presign_r2_get_url(&req_ok).is_ok());
+    }
 }
