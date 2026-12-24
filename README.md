@@ -23,13 +23,24 @@ Multi-gigabyte model weight blobs stay federated on external HTTPS mirrors (Clou
 
 ## Automated Static Build and Cloudflare Pages Deploy
 
-Workflow [.github/workflows/pages.yml](.github/workflows/pages.yml) checks out [SharbhDev/catalog](https://github.com/SharbhDev/catalog), builds all six Trinity origins (`sharbh`, `shulni`, `prangri` × `hub`, `market`), verifies `TUF` + `DSSE` signatures and display shard digests, enforces `snapshot.json <= 2 MiB`, enforces `<= 120 KiB` gzip per HTML page, forbids `.js`, `.wasm`, `<script>`, inline `style=`, `<input type="search">`, and `/all/`, checks `default-src 'none'` and `connect-src 'none'` in `_headers`, and runs an ephemeral-key dry-run publish across all six origins on every run.
-It deploys live to Cloudflare Pages when `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set (on push to `main` or explicit `workflow_dispatch` with `publish_live=true`).
+Workflow [.github/workflows/pages.yml](.github/workflows/pages.yml) checks out [SharbhDev/catalog](https://github.com/SharbhDev/catalog), builds all eight Trinity origins (`sharbh-hub`, `sharbh-market`, `shulni-hub`, `shulni-market`, `shulni-app`, `prangri-hub`, `prangri-market`, `prangri-app`), verifies `TUF` + `DSSE` signatures and display shard digests, enforces `snapshot.json <= 2 MiB`, enforces `<= 120 KiB` gzip per HTML page, forbids `.js`, `.wasm`, `<script>`, inline `style=`, `<input type="search">`, and `/all/`, checks `default-src 'none'`, `img-src 'self'`, and `connect-src 'none'` in `_headers`, and runs an ephemeral-key dry-run publish across all eight origins on every run.
+`app.sharbh.dev` stays on Cloudflare Tunnel behind Access.
+It runs on push to `main`, on `repository_dispatch` (`catalog-updated`), every six hours (`cron: "17 */6 * * *"`), or via `workflow_dispatch` with `publish_live=true`.
+It deploys live to Cloudflare Pages when `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set.
 See [catalog/README.md](catalog/README.md) and [deploy/README.md](deploy/README.md) for secret names and bootstrap steps.
 
-## Decoupled Marketplace Display Shards (`FF-173`)
+## Static Routes and Decoupled Display Shards (`FF-173`)
 
-`srx-hub publish` and `srx-hub demo-publish` emit paginated display metadata under `shards/<shard_id>.json` (`<= 100` rows per shard) and static `0 B JS` HTML under `marketplace/<shard_id>/index.html` with inline `<details id="<slug>">` and CSS `:target`. Only shard digests enter `TufSnapshotMetadata.display_shards`, so catalog growth stays outside the `< 2 MiB` snapshot limit. `Yanked` listings show a warning badge; `Tombstone` takedowns stay hidden from HTML pages and disable `srx plugin add`.
+`srx-hub publish` and `srx-hub demo-publish` emit these `0 B JS` static routes:
+
+* `shards/<facet>-p<n>.json`: Paginated display metadata (`<= 100` rows per shard). Only shard digests enter `TufSnapshotMetadata.display_shards`, keeping catalog growth outside the `< 2 MiB` snapshot limit.
+* `p/<slug>/index.html` (`Market`) and `marketplace/p/<slug>/index.html` (`Hub`): Dedicated package detail pages with breadcrumb navigation, **Signed Mirrors**, and SHA-256-verified **Verified Signed Source** previews (`<= 16 KiB` UTF-8).
+* `objects/<id><ext>` (`Hub`): SHA-256-verified primary mirror artifacts emitted when `--artifacts-dir` is supplied.
+* `mark.svg`: Standalone SVG brand favicon served under `img-src 'self'`.
+* `feed.xml`: RFC 4287 Atom 1.0 signed catalog feed.
+* `sitemap.xml`, `robots.txt`, `llms.txt`, and immutable content-hashed `style-<sha256-12>.css`.
+
+`Yanked` listings show a warning badge; `Tombstone` takedowns stay hidden from HTML pages and disable `srx plugin add`.
 
 ## Quick Start
 
@@ -51,10 +62,10 @@ Audit a catalog file and verify every local artifact digest, byte size, SPDX lic
 srx-hub catalog-check --catalog ./catalog.json --artifacts-dir .
 ```
 
-Publish a signed static `< 2 MiB` catalog (`root.json`, `snapshot.json`, `index.json`, `index.html`, `style.css`, and `_headers` with `0 B JS`):
+Publish a signed static `< 2 MiB` catalog with verified `/objects/` mirrors, `/p/<slug>/` detail pages, `/mark.svg`, `/feed.xml`, immutable CSS, and `_headers` (`0 B JS`):
 
 ```text
-srx-hub publish --catalog ./catalog.json --keys-dir ./keys --out ./dist --now-utc 1800000000
+srx-hub publish --catalog ./catalog.json --keys-dir ./keys --artifacts-dir . --out ./dist --now-utc 1800000000
 ```
 
 Presign a read-only R2 `GET` URL using environment variables `SRX_HUB_R2_ACCESS_KEY_ID` and `SRX_HUB_R2_SECRET_ACCESS_KEY` (never pass secrets on the command line):
@@ -63,7 +74,7 @@ Presign a read-only R2 `GET` URL using environment variables `SRX_HUB_R2_ACCESS_
 srx-hub presign --host bucket.r2.cloudflarestorage.com --path /weights/model.gguf --region auto --amz-date 20261223T120000Z --expires 900
 ```
 
-Verify a static signed snapshot and its decoupled display shards offline:
+Verify a static signed snapshot and its decoupled display shards offline (`srx hub verify`, `search`, and `diff` default to the pinned live Trinity `root-1` key):
 
 ```text
 srx-hub verify --snapshot ./dist/snapshot.json --root ./dist/root.json --shards-dir ./dist/shards --allow-wasi-plugins

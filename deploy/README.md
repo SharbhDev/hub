@@ -5,9 +5,9 @@
 * **Status:** Active
 * **Standard:** ASD-STE100 Issue 9
 
-## Six Trinity Cloudflare Pages Projects
+## Eight Trinity Cloudflare Pages Projects
 
-Create six Cloudflare Pages projects before live deploy:
+Create eight Cloudflare Pages projects before live deploy (`app.sharbh.dev` stays on Cloudflare Tunnel):
 
 | Project Name | Custom Domain | Catalog Source (`SharbhDev/catalog`) |
 | :--- | :--- | :--- |
@@ -15,8 +15,10 @@ Create six Cloudflare Pages projects before live deploy:
 | `sharbh-market` | `https://market.sharbh.dev/` | `catalog.json` |
 | `shulni-hub` | `https://hub.shulni.dev/` | `shulni.json` |
 | `shulni-market` | `https://market.shulni.dev/` | `shulni.json` |
+| `shulni-app` | `https://app.shulni.dev/` | `shulni.json` |
 | `prangri-hub` | `https://hub.prangri.dev/` | `prangri.json` |
 | `prangri-market` | `https://market.prangri.dev/` | `prangri.json` |
+| `prangri-app` | `https://app.prangri.dev/` | `prangri.json` |
 
 ## `TUF` Signing Key Bootstrap
 
@@ -51,14 +53,16 @@ rm -f ./srx-hub-keys.json
 
 1. Store a scoped Cloudflare Pages Edit API token in `CLOUDFLARE_API_TOKEN` on `SharbhDev/hub`.
 2. Store the target Cloudflare account identifier in `CLOUDFLARE_ACCOUNT_ID` on `SharbhDev/hub`.
-3. Trigger `.github/workflows/pages.yml` with `publish_live=true` to deploy all six origins.
-4. Verify each live signed snapshot with `srx`:
+3. Trigger `.github/workflows/pages.yml` with `publish_live=true` to deploy all eight origins (subsequent pushes to `main`, `catalog-updated` dispatches, and the 6-hour schedule deploy automatically).
+4. Verify each live signed snapshot with `srx` (uses the compiled-in pinned `root-1` key; `--root` is optional for custom roots):
 
 ```text
-srx hub sync --brand sharbh --egress-tier internet_relay --root ./root.json --dest ./sharbh-snapshot.json
-srx hub sync --brand shulni --egress-tier internet_relay --root ./root.json --dest ./shulni-snapshot.json
-srx hub sync --brand prangri --egress-tier internet_relay --root ./root.json --dest ./prangri-snapshot.json
+srx hub sync --brand sharbh --egress-tier internet_relay --dest ./sharbh-snapshot.json
+srx hub sync --brand shulni --egress-tier internet_relay --dest ./shulni-snapshot.json
+srx hub sync --brand prangri --egress-tier internet_relay --dest ./prangri-snapshot.json
 ```
+
+5. Optionally add a fine-grained PAT (`Contents: Read/Write` on `SharbhDev/hub`) as secret `HUB_DISPATCH_TOKEN` on `SharbhDev/catalog` for immediate push-to-deploy.
 
 ## Key Rotation and Offline Root Rules
 
