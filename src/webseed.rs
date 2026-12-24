@@ -2,9 +2,59 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::path::Path;
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NOFOLLOW: i32 = 0x20000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x800;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
 
 /// `BEP 52` fixed leaf block size (`16 KiB`).
 pub const BEP52_BLOCK_BYTES: u32 = 16 * 1024;
@@ -109,8 +159,32 @@ pub fn hash_file_bep52(
         return Err("cannot hash empty file".to_owned());
     }
 
-    let mut file =
-        File::open(path).map_err(|e| format!("cannot open file '{}': {e}", path.display()))?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let mut file = opts
+        .open(path)
+        .map_err(|e| format!("cannot open file '{}': {e}", path.display()))?;
+    let post = file
+        .metadata()
+        .map_err(|e| format!("cannot fstat file '{}': {e}", path.display()))?;
+    if !post.file_type().is_file() {
+        return Err("opened descriptor is not a regular file".to_owned());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if meta.dev() != post.dev() || meta.ino() != post.ino() {
+            return Err("input file changed identity while opening".to_owned());
+        }
+    }
+    if post.len() == 0 {
+        return Err("cannot hash empty file".to_owned());
+    }
     let mut buf = vec![0u8; piece_length as usize];
     let mut linear = Sha256::new();
     let mut total_bytes = 0u64;
@@ -165,4 +239,45 @@ pub fn hash_file_bep52(
         sha256,
         pull_command,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn hash_file_bep52_hashes_regular_file_and_rejects_symlink() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("srx-hub-webseed-{}-{nanos}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        if let Err(e) = fs::create_dir_all(&dir) {
+            panic!("mkdir failed: {e}");
+        }
+        let target = dir.join("payload.bin");
+        if let Err(e) = fs::write(&target, b"hello webseed") {
+            panic!("write failed: {e}");
+        }
+        let manifest = match hash_file_bep52(&target, BEP52_BLOCK_BYTES, None) {
+            Ok(m) => m,
+            Err(e) => panic!("hash failed: {e}"),
+        };
+        assert_eq!(manifest.bytes, 13);
+        assert_eq!(manifest.piece_hashes.len(), 1);
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.bin");
+            if let Err(e) = std::os::unix::fs::symlink(&target, &link) {
+                panic!("symlink failed: {e}");
+            }
+            assert!(hash_file_bep52(&link, BEP52_BLOCK_BYTES, None).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
