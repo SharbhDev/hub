@@ -175,8 +175,13 @@ fn safe_id(raw: &str) -> String {
 
 fn safe_href(raw: &str) -> String {
     let trimmed = raw.trim();
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return "#".to_owned();
+    }
     let lower = trimmed.to_ascii_lowercase();
-    if trimmed.starts_with('/')
+    let is_safe_root_rel =
+        trimmed.starts_with('/') && !trimmed.starts_with("//") && !trimmed.starts_with("/\\");
+    if is_safe_root_rel
         || trimmed.starts_with('#')
         || lower.starts_with("https://")
         || lower.starts_with("http://")
@@ -706,5 +711,17 @@ mod tests {
         assert!(svg.contains("id=\"n2-sub\""));
         assert!(svg.contains("Input &lt;x&gt;"));
         assert_eq!(svg.matches("nx-flow-edge").count(), 3);
+    }
+
+    #[test]
+    fn safe_href_rejects_protocol_relative_backslash_and_control_chars() {
+        assert_eq!(safe_href("//evil.example/phish"), "#");
+        assert_eq!(safe_href("/\\evil.example/phish"), "#");
+        assert_eq!(safe_href("javascript:alert(1)"), "#");
+        assert_eq!(safe_href("https://example.com/a\nb"), "#");
+        assert_eq!(safe_href("/docs/\tbad"), "#");
+        assert_eq!(safe_href("/docs/"), "/docs/");
+        assert_eq!(safe_href("#section"), "#section");
+        assert_eq!(safe_href("https://sharbh.dev/"), "https://sharbh.dev/");
     }
 }
