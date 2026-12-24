@@ -365,7 +365,7 @@ fn ops_publish_static_html_escaping_and_env_only_presign() {
     assert!(!lower.contains("<script"));
     assert!(!lower.contains("style="));
     assert!(html.contains("themes/dark&lt;script&gt;&amp;test"));
-    assert!(html.contains("srx hub verify --snapshot snapshot.json --root root.json"));
+    assert!(html.contains("srx hub verify --snapshot snapshot.json"));
 
     let headers = std::fs::read_to_string(out_dir.join("_headers"))
         .unwrap_or_else(|e| panic!("read headers: {e}"));
@@ -796,6 +796,30 @@ fn marketplace_paginates_105_rows_commits_digests_and_hides_tombstones() {
     assert!(mp.index_html.contains("class=\"telemetry-rail\""));
     assert!(mp.index_html.contains("class=\"forge-beam\""));
     assert_eq!(mp.index_html.matches("class=\"pkg-card\"").count(), 24);
+    assert_eq!(mp.packages.len(), 105);
+    assert!(
+        mp.packages.iter().all(|p| p.id != "skills/removed-pack"),
+        "tombstoned row must not emit a package detail page"
+    );
+    let pkg0 = mp
+        .packages
+        .iter()
+        .find(|p| p.id == "skills/pack-001")
+        .unwrap_or_else(|| panic!("missing package page for skills/pack-001"));
+    assert!(pkg0.html.len() <= HUB_MAX_DISPLAY_SHARD_GZIP_BYTES);
+    assert!(
+        pkg0.html
+            .contains("srx plugin add hub/skills/pack-001@1.0.0")
+    );
+    assert!(
+        pkg0.html
+            .contains("srx hub verify --snapshot snapshot.json")
+    );
+    assert!(pkg0.html.contains("class=\"breadcrumb\""));
+    assert!(pkg0.html.contains("class=\"detail-hero\""));
+    assert!(pkg0.html.contains("Cryptographic Provenance Ledger"));
+    assert!(mp.index_html.contains("href=\"p/skills-pack-000/\""));
+    assert!(p0.contains("href=\"../p/skills-pack-000/\""));
     assert!(!mp.index_html.contains("removed-pack"));
     assert!(!mp.index_html.contains("/index.html\""));
     assert!(p0.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
@@ -803,7 +827,7 @@ fn marketplace_paginates_105_rows_commits_digests_and_hides_tombstones() {
     assert!(p0.contains("srx plugin add hub/skills/pack-001@1.0.0"));
     assert!(!p0.contains("removed-pack"));
     assert!(!p1.contains("removed-pack"));
-    for html in [&mp.index_html, p0, p1] {
+    for html in [&mp.index_html, p0, p1, &pkg0.html] {
         let lower = html.to_ascii_lowercase();
         assert!(!lower.contains("<script"));
         assert!(!lower.contains("style="));
@@ -1225,9 +1249,34 @@ fn cli_trinity_brands_and_market_root_layout_enforce_zero_js_invariants() {
             assert!(index_html.contains("class=\"pkg-card\""));
             assert!(index_html.contains("href=\"wasi_plugin-p0/\""));
             assert!(!index_html.contains("/index.html\""));
+            assert!(sitemap_xml.contains("/p/"));
+            let p_dir = out_dir.join("p");
+            assert!(p_dir.is_dir(), "{brand}/market missing /p/ dir");
+            let pkg_count = std::fs::read_dir(&p_dir)
+                .unwrap_or_else(|e| panic!("readdir p/: {e}"))
+                .filter_map(Result::ok)
+                .filter(|e| e.path().join("index.html").is_file())
+                .count();
+            assert!(pkg_count >= 1, "{brand}/market expected >= 1 detail page");
+            for entry in std::fs::read_dir(&p_dir).unwrap_or_else(|e| panic!("readdir p/: {e}")) {
+                let path = entry
+                    .unwrap_or_else(|e| panic!("entry: {e}"))
+                    .path()
+                    .join("index.html");
+                let pkg_html = std::fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+                let lower = pkg_html.to_ascii_lowercase();
+                assert!(!lower.contains("<script"));
+                assert!(!lower.contains("style="));
+                assert!(!lower.contains("type=\"search\""));
+                assert!(pkg_html.len() < 120 * 1024);
+                assert!(pkg_html.contains("srx plugin add"));
+            }
         } else if mode == "hub" {
             assert!(out_dir.join("marketplace").join("index.html").is_file());
             assert!(index_html.contains("href=\"marketplace/\""));
+            assert!(index_html.contains("href=\"marketplace/p/"));
+            assert!(sitemap_xml.contains("/marketplace/p/"));
             assert!(
                 out_dir
                     .join("marketplace")
@@ -1235,9 +1284,11 @@ fn cli_trinity_brands_and_market_root_layout_enforce_zero_js_invariants() {
                     .join("index.html")
                     .is_file()
             );
+            assert!(out_dir.join("marketplace").join("p").is_dir());
         } else if mode == "app" {
             assert!(index_html.contains("Workbench Recipes"));
             assert!(index_html.contains("Verified Brand Packages"));
+            assert!(index_html.contains("/p/"));
         }
         let headers = std::fs::read_to_string(out_dir.join("_headers"))
             .unwrap_or_else(|e| panic!("read _headers: {e}"));

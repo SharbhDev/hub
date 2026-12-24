@@ -351,6 +351,30 @@ jobs:
                   grep -q "pkg-card" <<< "$market_body"
                   ;;
               esac
+              case "$url" in
+                https://market.sharbh.dev/)
+                  pkg_url="${url}p/themes-aranya/"
+                  ;;
+                https://market.shulni.dev/)
+                  pkg_url="${url}p/themes-shulni/"
+                  ;;
+                https://market.prangri.dev/)
+                  pkg_url="${url}p/themes-prangri/"
+                  ;;
+                *)
+                  pkg_url=""
+                  ;;
+              esac
+              if [ -n "$pkg_url" ]; then
+                pkg_hdrs=$(curl -sSI "$pkg_url")
+                grep -qiE "^HTTP/.* 200" <<< "$pkg_hdrs"
+                grep -qi "connect-src 'none'" <<< "$pkg_hdrs"
+                pkg_body=$(curl -fsSL "$pkg_url")
+                grep -q "srx plugin add" <<< "$pkg_body"
+                ! grep -qi "<script" <<< "$pkg_body"
+                ! grep -qi 'style="' <<< "$pkg_body"
+                echo "Verified package detail ${pkg_url}"
+              fi
               code404=$(curl -sS -o /dev/null -w "%{http_code}" "${url}__nonexistent-probe__")
               echo "${url}__nonexistent-probe__ -> HTTP ${code404}"
               test "$code404" -eq 404

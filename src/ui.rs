@@ -501,6 +501,16 @@ details.listing summary .anchor{{text-decoration:none;color:var(--muted);margin-
 .meta-grid{{display:grid;grid-template-columns:max-content 1fr;gap:.38rem 1rem;margin:.8rem 0;padding:.8rem .95rem;background:var(--band);border:1px solid var(--bd);border-radius:var(--r-sm);font-size:.87rem}}\n\
 .meta-grid dt{{font-weight:700;color:var(--muted)}}\n\
 .meta-grid dd{{margin:0;word-break:break-word;color:var(--prose)}}\n\
+.breadcrumb{{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem;margin:.2rem 0 1.2rem;font-size:.84rem;color:var(--muted)}}\n\
+.breadcrumb a{{color:var(--prose);text-decoration:none}}\n\
+.breadcrumb a:hover{{color:var(--ac-hi);text-decoration:underline}}\n\
+.detail-hero{{display:flex;flex-direction:column;gap:.85rem;padding:clamp(1.25rem,3vw,2rem);margin:0 0 1.8rem;border:1px solid var(--bd);border-radius:var(--r-lg);background:linear-gradient(180deg,var(--elev) 0%,var(--panel) 100%);box-shadow:inset 0 1px 0 var(--spec),var(--sh-md)}}\n\
+.detail-visual{{max-width:420px}}\n\
+.detail-badges{{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center}}\n\
+.detail-title{{margin:0;font-size:clamp(1.75rem,4vw,2.55rem);line-height:1.12;letter-spacing:-.025em}}\n\
+.detail-hero .lead{{margin:0;max-width:66ch}}\n\
+.listing-actions{{margin-top:.85rem;display:flex;flex-wrap:wrap;gap:.5rem}}\n\
+.btn-sm{{min-height:34px;padding:0 .82rem;font-size:.82rem;border-radius:var(--pill)}}\n\
 .site-footer{{border-top:1px solid var(--bd);background:var(--band);margin-top:auto}}\n\
 .footer-cols{{max-width:1280px;margin:0 auto;padding:2.4rem clamp(14px,3.4vw,24px) 1.7rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:1.6rem}}\n\
 .footer-col h4{{margin:0 0 .7rem;font-family:var(--mono);font-size:.73rem;text-transform:uppercase;letter-spacing:.1em;color:var(--ac-hi)}}\n\

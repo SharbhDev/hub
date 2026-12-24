@@ -170,11 +170,22 @@ pub struct GeneratedDisplayShard {
     pub digest: HubDisplayShardDigest,
 }
 
-/// Complete static marketplace output emitted under `/shards/` and `/marketplace/`.
+/// One generated dedicated `0 B JS` package detail page emitted under `/p/<slug>/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneratedPackagePage {
+    pub slug: String,
+    pub id: String,
+    pub facet: String,
+    pub shard_id: String,
+    pub html: String,
+}
+
+/// Complete static marketplace output emitted under `/shards/`, `/p/`, and `/marketplace/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneratedMarketplace {
     pub tap_id: String,
     pub shards: Vec<GeneratedDisplayShard>,
+    pub packages: Vec<GeneratedPackagePage>,
     pub index_html: String,
 }
 
@@ -191,6 +202,10 @@ fn escape_html(input: &str) -> String {
         }
     }
     out
+}
+
+pub(crate) fn package_slug(raw: &str) -> String {
+    sanitize_slug(raw)
 }
 
 fn sanitize_slug(raw: &str) -> String {
@@ -268,14 +283,35 @@ fn friendly_listing_title(id: &str) -> String {
     let raw = id.rsplit('/').next().unwrap_or(id);
     raw.split(['-', '_'])
         .filter(|s| !s.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                None => String::new(),
-                Some(first) => {
-                    let mut out = first.to_ascii_uppercase().to_string();
-                    out.push_str(chars.as_str());
-                    out
+        .map(|part| match part.to_ascii_lowercase().as_str() {
+            "ste100" => "STE-100".to_owned(),
+            "mdm" => "MDM".to_owned(),
+            "ci" => "CI".to_owned(),
+            "wasm" => "WASM".to_owned(),
+            "wasi" => "WASI".to_owned(),
+            "js" => "JS".to_owned(),
+            "cvd" => "CVD".to_owned(),
+            "cli" => "CLI".to_owned(),
+            "tuf" => "TUF".to_owned(),
+            "mcp" => "MCP".to_owned(),
+            "sbc" => "SBC".to_owned(),
+            "ui" => "UI".to_owned(),
+            "ir" => "IR".to_owned(),
+            "api" => "API".to_owned(),
+            "dsse" => "DSSE".to_owned(),
+            "crl" => "CRL".to_owned(),
+            "oci" => "OCI".to_owned(),
+            "spdx" => "SPDX".to_owned(),
+            "ssh" => "SSH".to_owned(),
+            _ => {
+                let mut chars = part.chars();
+                match chars.next() {
+                    None => String::new(),
+                    Some(first) => {
+                        let mut out = first.to_ascii_uppercase().to_string();
+                        out.push_str(chars.as_str());
+                        out
+                    }
                 }
             }
         })
@@ -283,6 +319,218 @@ fn friendly_listing_title(id: &str) -> String {
         .join(" ")
 }
 
+fn compute_global_package_slugs(shards: &[GeneratedDisplayShard]) -> BTreeMap<String, String> {
+    let mut keys: Vec<(&str, &str)> = Vec::new();
+    for s in shards {
+        for row in &s.shard.rows {
+            if row.status != HubListingStatus::Tombstone {
+                keys.push((s.shard.facet.as_str(), row.id.as_str()));
+            }
+        }
+    }
+    keys.sort_unstable();
+    let mut used = BTreeSet::new();
+    let mut map = BTreeMap::new();
+    for (_, id) in keys {
+        let base = package_slug(id);
+        let mut slug = base.clone();
+        let mut suffix = 1u32;
+        while !used.insert(slug.clone()) {
+            slug = format!("{base}-{suffix}");
+            suffix += 1;
+        }
+        map.insert(id.to_owned(), slug);
+    }
+    map
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_package_detail_html(
+    row: &HubDisplayRow,
+    slug: &str,
+    facet: &str,
+    shard_id: &str,
+    related: &[(&HubDisplayRow, &str)],
+    root_version: u64,
+    snapshot_version: u64,
+    revocation_epoch: u64,
+    brand: HubBrand,
+    mode: SiteMode,
+) -> String {
+    let name = brand.display_name();
+    let pretty_title = friendly_listing_title(&row.id);
+    let facet_label = pretty_facet_label(facet);
+    let short_query = row.id.rsplit('/').next().unwrap_or(&row.id);
+    let market_rel = "../../";
+    let facet_href = format!("{market_rel}{}/", escape_html(shard_id));
+    let (canonical, shard_json_href, breadcrumb_html) = match mode {
+        SiteMode::Hub => (
+            format!("{}marketplace/p/{slug}/", brand.hub_url()),
+            format!("../../../shards/{}.json", escape_html(shard_id)),
+            format!(
+                "<a href=\"../../../\">{name} Hub</a> / <a href=\"{market_rel}\">Marketplace</a> / <a href=\"{facet_href}\">{}</a> / <span>{}</span>",
+                escape_html(&facet_label),
+                escape_html(&pretty_title),
+            ),
+        ),
+        SiteMode::Market | SiteMode::App => (
+            format!("{}p/{slug}/", brand.market_url()),
+            format!("../../shards/{}.json", escape_html(shard_id)),
+            format!(
+                "<a href=\"{market_rel}\">Marketplace</a> / <a href=\"{facet_href}\">{}</a> / <span>{}</span>",
+                escape_html(&facet_label),
+                escape_html(&pretty_title),
+            ),
+        ),
+    };
+    let visual_html = crate::ui::theme_swatch_bar(&row.id)
+        .unwrap_or_else(|| crate::ui::class_icon_chip(row.class.as_str()).to_owned());
+    let tier_badge = match row.trust_tier {
+        HubTrustTier::SignedManifest => "<span class=\"badge badge-ok\">SignedManifest</span>",
+        HubTrustTier::UserPinned => "<span class=\"badge badge-warn\">UserPinned</span>",
+        HubTrustTier::Blocked => "<span class=\"badge badge-bad\">Blocked</span>",
+    };
+    let status_badge = match row.status {
+        HubListingStatus::Active => "<span class=\"badge badge-ok\">Active</span>",
+        HubListingStatus::Yanked => "<span class=\"badge badge-warn\">Yanked</span>",
+        HubListingStatus::Tombstone => "<span class=\"badge badge-bad\">Tombstone</span>",
+    };
+    let summary_text = if row.summary.is_empty() {
+        "Signed catalog artifact verified offline against the compiled-in Trinity TUF root."
+    } else {
+        row.summary.as_str()
+    };
+    let install_line = match row.install_command() {
+        Some(cmd) => ("tc-dim", format!("$ {cmd}")),
+        None => (
+            "tc-warn",
+            "BLOCKED: install disabled for blocked or tombstoned entry.".to_owned(),
+        ),
+    };
+    let term_stage = crate::ui::render_terminal_stage(
+        &format!("srx · install & offline verify · {}", row.id),
+        &[
+            (install_line.0, &install_line.1),
+            ("tc-dim", "$ srx hub verify --snapshot snapshot.json"),
+            (
+                "tc-ok",
+                &format!(
+                    "OK: root=v{root_version} snapshot=v{snapshot_version} revocation=e{revocation_epoch} policy=AirgapLocal"
+                ),
+            ),
+            (
+                "tc-info",
+                &format!("$ srx hub search --snapshot snapshot.json --query {short_query}"),
+            ),
+        ],
+    );
+    let related_section = if related.is_empty() {
+        String::new()
+    } else {
+        let mut cards = String::new();
+        for (rel_row, rel_slug) in related {
+            let rel_href = format!("../{}/", escape_html(rel_slug));
+            let rel_visual = crate::ui::theme_swatch_bar(&rel_row.id)
+                .unwrap_or_else(|| crate::ui::class_icon_chip(rel_row.class.as_str()).to_owned());
+            let rel_title = friendly_listing_title(&rel_row.id);
+            let rel_desc = if rel_row.summary.is_empty() {
+                "Signed catalog artifact verified offline against the TUF root."
+            } else {
+                rel_row.summary.as_str()
+            };
+            cards.push_str(&format!(
+                "<article class=\"pkg-card\">\n\
+<div class=\"card-visual\">{rel_visual}</div>\n\
+<div class=\"card-top\"><span class=\"badge\">{}</span> <span class=\"badge badge-ok\">SignedManifest</span></div>\n\
+<div class=\"card-head\"><div class=\"card-title-row\"><a href=\"{rel_href}\">{}</a><span class=\"card-ver\">v{}</span></div><span class=\"card-id\">{}</span></div>\n\
+<p class=\"card-desc\">{}</p>\n\
+<div class=\"card-foot\"><span>{} &middot; {} B</span><a href=\"{rel_href}\">Inspect {}</a></div>\n\
+</article>\n",
+                escape_html(&facet_label),
+                escape_html(&rel_title),
+                escape_html(&rel_row.version),
+                escape_html(&rel_row.id),
+                escape_html(rel_desc),
+                escape_html(&rel_row.license_spdx),
+                rel_row.byte_size,
+                crate::ui::ICON_ARROW_RIGHT,
+            ));
+        }
+        format!(
+            "<div class=\"section-head\"><div><h2>Related in {}</h2><p>Other signed packages verified in the same catalog facet.</p></div></div>\n\
+<div class=\"card-grid spotlight-grid\">\n{cards}</div>\n",
+            escape_html(&facet_label),
+        )
+    };
+    let css_href = format!("/{}", crate::ui::css_asset_filename(brand));
+    let body = format!(
+        "<nav class=\"breadcrumb\" aria-label=\"Breadcrumb\">{breadcrumb_html}</nav>\n\
+<section class=\"detail-hero\">\n\
+<div class=\"detail-visual\">{visual_html}</div>\n\
+<div class=\"detail-badges\"><span class=\"badge\">{}</span> {tier_badge} {status_badge} <span class=\"badge\">v{}</span> <span class=\"badge\">{}</span></div>\n\
+<h1 class=\"detail-title gradient-text\">{}</h1>\n\
+<p class=\"card-id\">{}</p>\n\
+<p class=\"lead\">{}</p>\n\
+<div class=\"btn-row\">\
+<a class=\"btn btn-primary\" href=\"{facet_href}\">Back to {}</a>\
+<a class=\"btn\" href=\"{market_rel}\">All Marketplace</a>\
+<a class=\"btn\" href=\"{}\">{name} Hub</a>\
+</div>\n\
+{term_stage}\
+</section>\n\
+<div class=\"section-head\"><div><h2>Cryptographic Provenance Ledger</h2><p>Verified metadata bound in <code>snapshot.json</code> under DSSE v1 Ed25519.</p></div></div>\n\
+<dl class=\"meta-grid\">\
+<dt>Coordinate</dt><dd><code>{}</code></dd>\
+<dt>Package ID</dt><dd><code>{}</code></dd>\
+<dt>Facet / Class</dt><dd>{} (<code>{}</code>)</dd>\
+<dt>Version</dt><dd>{}</dd>\
+<dt>License</dt><dd>{}</dd>\
+<dt>Artifact Size</dt><dd>{} B</dd>\
+<dt>SHA-256 Digest</dt><dd><code>{}</code></dd>\
+<dt>TUF Root</dt><dd>v{root_version} (pinned in <code>srx</code>)</dd>\
+<dt>Snapshot</dt><dd>v{snapshot_version}</dd>\
+<dt>CRL Epoch</dt><dd>e{revocation_epoch}</dd>\
+<dt>Security Posture</dt><dd>AirgapLocal default &middot; DSSE v1 Ed25519 &middot; 0 B JS &middot; 0 Zone 0 startup tokens</dd>\
+<dt>Shard JSON</dt><dd><a href=\"{shard_json_href}\"><code>shards/{}.json</code></a></dd>\
+</dl>\n\
+{related_section}",
+        escape_html(&facet_label),
+        escape_html(&row.version),
+        escape_html(&row.license_spdx),
+        escape_html(&pretty_title),
+        escape_html(&row.id),
+        escape_html(summary_text),
+        escape_html(&facet_label),
+        brand.hub_url(),
+        escape_html(&row.coordinate),
+        escape_html(&row.id),
+        escape_html(&facet_label),
+        escape_html(row.class.as_str()),
+        escape_html(&row.version),
+        escape_html(&row.license_spdx),
+        row.byte_size,
+        escape_html(&row.sha256),
+        escape_html(shard_id),
+    );
+    let title = format!("{pretty_title} — {name} Marketplace");
+    let desc = format!(
+        "{pretty_title} ({}, v{}, {}): {summary_text}",
+        row.id, row.version, row.license_spdx
+    );
+    crate::ui::render_foundry_page(&crate::ui::FoundryPage {
+        brand,
+        mode,
+        title: &title,
+        description: &desc,
+        canonical: &canonical,
+        css_href: &css_href,
+        body_html: &body,
+        pill_label: "Market · 0 B JS",
+        pill_ok: true,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_shard_html(
     shard: &HubDisplayShard,
     tap_id: &str,
@@ -291,6 +539,7 @@ fn render_shard_html(
     revocation_epoch: u64,
     brand: HubBrand,
     mode: SiteMode,
+    global_slugs: &BTreeMap<String, String>,
 ) -> String {
     let slugs = compute_shard_slugs(&shard.rows);
     let visible_count = slugs.iter().filter(|s| s.is_some()).count();
@@ -331,6 +580,10 @@ fn render_shard_html(
                     .to_owned()
             }
         };
+        let detail_slug = global_slugs
+            .get(&row.id)
+            .map(String::as_str)
+            .unwrap_or(slug.as_str());
         items.push_str(&format!(
             "<details class=\"listing\" id=\"{slug}\"{open_attr}>\n\
 <summary><a class=\"anchor\" href=\"#{slug}\">#</a> <strong>{}</strong> {tier_badge} {status_badge} <span class=\"badge\">{}</span></summary>\n\
@@ -345,6 +598,7 @@ fn render_shard_html(
 <dt>Offline check</dt><dd>Verify crlState and DSSE root offline before approval.</dd>\
 </dl>\n\
 {install_html}\
+<p class=\"listing-actions\"><a class=\"btn btn-sm\" href=\"../p/{}/\">Details &rarr;</a></p>\n\
 </details>\n",
             escape_html(&row.id),
             escape_html(&row.license_spdx),
@@ -354,6 +608,7 @@ fn render_shard_html(
             escape_html(&row.license_spdx),
             row.byte_size,
             escape_html(&row.sha256),
+            escape_html(detail_slug),
         ));
     }
 
@@ -465,9 +720,11 @@ fn render_shard_html(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_marketplace_index_html(
     tap_id: &str,
     shards: &[GeneratedDisplayShard],
+    global_slugs: &BTreeMap<String, String>,
     root_version: u64,
     snapshot_version: u64,
     revocation_epoch: u64,
@@ -501,7 +758,11 @@ fn render_marketplace_index_html(
                     continue;
                 };
                 featured_count += 1;
-                let href = format!("{}/#{slug}", escape_html(&s.shard.shard_id));
+                let detail_slug = global_slugs
+                    .get(&row.id)
+                    .map(String::as_str)
+                    .unwrap_or(slug.as_str());
+                let href = format!("p/{}/", escape_html(detail_slug));
                 let tier_badge = match row.trust_tier {
                     HubTrustTier::SignedManifest => {
                         "<span class=\"badge badge-ok\">SignedManifest</span>"
@@ -608,10 +869,7 @@ fn render_marketplace_index_html(
     let term_stage = crate::ui::render_terminal_stage(
         &format!("srx hub · {}", brand.display_name()),
         &[
-            (
-                "tc-dim",
-                "$ srx hub verify --snapshot snapshot.json --root root.json",
-            ),
+            ("tc-dim", "$ srx hub verify --snapshot snapshot.json"),
             (
                 "tc-ok",
                 &format!(
@@ -620,7 +878,10 @@ fn render_marketplace_index_html(
             ),
             (
                 "tc-info",
-                &format!("    crl_epoch={revocation_epoch}  js=0B  wasm=0B  mode=AirgapLocal"),
+                &format!(
+                    "$ srx hub search --snapshot snapshot.json --query {}",
+                    brand.slug()
+                ),
             ),
         ],
     );
@@ -886,36 +1147,17 @@ pub fn build_marketplace_shards_for_site(
                     ),
                 });
             }
-            let html = render_shard_html(
-                &shard,
-                tap_id,
-                root_version,
-                snapshot_version,
-                revocation_epoch,
-                brand,
-                mode,
-            );
-            if html.len() > HUB_MAX_DISPLAY_SHARD_GZIP_BYTES {
-                return Err(HubError::InvalidMetadata {
-                    detail: format!(
-                        "display shard '{shard_id}' HTML {} bytes exceeds {HUB_MAX_DISPLAY_SHARD_GZIP_BYTES}",
-                        html.len()
-                    ),
-                });
-            }
+            let html = String::new();
             let digest = HubDisplayShardDigest {
                 shard_id,
                 facet: facet.clone(),
                 page,
                 sha256: sha256_hex_lower(&json_bytes),
-                gzip_bytes: u32::try_from(html.len()).map_err(|_| HubError::InvalidMetadata {
-                    detail: "shard html length overflow".to_owned(),
-                })?,
+                gzip_bytes: 0,
                 row_count: u16::try_from(chunk.len()).map_err(|_| HubError::InvalidMetadata {
                     detail: "shard row count overflow".to_owned(),
                 })?,
             };
-            validate_display_shard(&shard, Some(&digest), Some(&json_bytes))?;
             shards.push(GeneratedDisplayShard {
                 shard,
                 json_bytes,
@@ -925,9 +1167,100 @@ pub fn build_marketplace_shards_for_site(
         }
     }
 
+    let global_slugs = compute_global_package_slugs(&shards);
+    for gen_shard in &mut shards {
+        let html = render_shard_html(
+            &gen_shard.shard,
+            tap_id,
+            root_version,
+            snapshot_version,
+            revocation_epoch,
+            brand,
+            mode,
+            &global_slugs,
+        );
+        if html.len() > HUB_MAX_DISPLAY_SHARD_GZIP_BYTES {
+            return Err(HubError::InvalidMetadata {
+                detail: format!(
+                    "display shard '{}' HTML {} bytes exceeds {HUB_MAX_DISPLAY_SHARD_GZIP_BYTES}",
+                    gen_shard.shard.shard_id,
+                    html.len()
+                ),
+            });
+        }
+        gen_shard.digest.gzip_bytes =
+            u32::try_from(html.len()).map_err(|_| HubError::InvalidMetadata {
+                detail: "shard html length overflow".to_owned(),
+            })?;
+        gen_shard.html = html;
+        validate_display_shard(
+            &gen_shard.shard,
+            Some(&gen_shard.digest),
+            Some(&gen_shard.json_bytes),
+        )?;
+    }
+
+    let mut rows_by_facet: BTreeMap<&str, Vec<(&HubDisplayRow, &str)>> = BTreeMap::new();
+    for gen_shard in &shards {
+        for row in &gen_shard.shard.rows {
+            if let Some(slug) = global_slugs.get(&row.id) {
+                rows_by_facet
+                    .entry(gen_shard.shard.facet.as_str())
+                    .or_default()
+                    .push((row, slug.as_str()));
+            }
+        }
+    }
+
+    let mut packages = Vec::new();
+    for gen_shard in &shards {
+        let facet = gen_shard.shard.facet.as_str();
+        let siblings = rows_by_facet.get(facet).map(Vec::as_slice).unwrap_or(&[]);
+        for row in &gen_shard.shard.rows {
+            let Some(slug) = global_slugs.get(&row.id) else {
+                continue;
+            };
+            let related: Vec<(&HubDisplayRow, &str)> = siblings
+                .iter()
+                .copied()
+                .filter(|(r, _)| r.id != row.id)
+                .take(4)
+                .collect();
+            let html = render_package_detail_html(
+                row,
+                slug,
+                facet,
+                &gen_shard.shard.shard_id,
+                &related,
+                root_version,
+                snapshot_version,
+                revocation_epoch,
+                brand,
+                mode,
+            );
+            if html.len() > HUB_MAX_DISPLAY_SHARD_GZIP_BYTES {
+                return Err(HubError::InvalidMetadata {
+                    detail: format!(
+                        "package detail page '{}' HTML {} bytes exceeds {HUB_MAX_DISPLAY_SHARD_GZIP_BYTES}",
+                        row.id,
+                        html.len()
+                    ),
+                });
+            }
+            packages.push(GeneratedPackagePage {
+                slug: slug.clone(),
+                id: row.id.clone(),
+                facet: facet.to_owned(),
+                shard_id: gen_shard.shard.shard_id.clone(),
+                html,
+            });
+        }
+    }
+
     let index_html = render_marketplace_index_html(
         tap_id,
         &shards,
+        &global_slugs,
         root_version,
         snapshot_version,
         revocation_epoch,
@@ -946,6 +1279,49 @@ pub fn build_marketplace_shards_for_site(
     Ok(GeneratedMarketplace {
         tap_id: tap_id.to_owned(),
         shards,
+        packages,
         index_html,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::friendly_listing_title;
+
+    #[test]
+    fn friendly_listing_title_preserves_canonical_acronyms() {
+        assert_eq!(
+            friendly_listing_title("policies-cedar/enterprise-mdm"),
+            "Enterprise MDM"
+        );
+        assert_eq!(
+            friendly_listing_title("policies-cedar/signed-only-ci"),
+            "Signed Only CI"
+        );
+        assert_eq!(
+            friendly_listing_title("policies-cedar/strict-wasm-sandbox"),
+            "Strict WASM Sandbox"
+        );
+        assert_eq!(
+            friendly_listing_title("evals-smoke/sharbh-ste100-smoke"),
+            "Sharbh STE-100 Smoke"
+        );
+        assert_eq!(
+            friendly_listing_title("skills/ste100-check"),
+            "STE-100 Check"
+        );
+        assert_eq!(
+            friendly_listing_title("skills/zero-js-audit"),
+            "Zero JS Audit"
+        );
+        assert_eq!(
+            friendly_listing_title("skills/shulni-wasi-sandbox"),
+            "Shulni WASI Sandbox"
+        );
+        assert_eq!(
+            friendly_listing_title("skills/prangri-cvd-proof"),
+            "Prangri CVD Proof"
+        );
+        assert_eq!(friendly_listing_title("themes/aranya"), "Aranya");
+    }
 }

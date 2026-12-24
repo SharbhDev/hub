@@ -1,7 +1,7 @@
 //! Static `< 2 MiB` Cloudflare Pages and Git sparse-index Hub snapshot publisher (`0 B JS`).
 
 use crate::dsse::decode_base64_bounded;
-use crate::marketplace::{GeneratedMarketplace, HubBrand, SiteMode};
+use crate::marketplace::{GeneratedMarketplace, HubBrand, SiteMode, package_slug};
 use crate::tuf::{
     HUB_MAX_SNAPSHOT_BYTES, HubError, HubManifest, StaticHubSnapshot, TufRootMetadata,
 };
@@ -55,17 +55,16 @@ pub fn render_branded_hub_html(
             serde_json::from_slice(&payload).map_err(|e| HubError::InvalidMetadata {
                 detail: format!("decode manifest payload: {e}"),
             })?;
-        rows.push_str("<tr><td><code>");
-        rows.push_str(&escape_html(&manifest.id));
-        rows.push_str("</code></td><td>");
-        rows.push_str(&escape_html(manifest.class.as_str()));
-        rows.push_str("</td><td>");
-        rows.push_str(&escape_html(&manifest.version));
-        rows.push_str("</td><td>");
-        rows.push_str(&escape_html(&manifest.license_spdx));
-        rows.push_str("</td><td><code>");
-        rows.push_str(&escape_html(&manifest.sha256));
-        rows.push_str("</code></td></tr>\n");
+        let pkg_slug = package_slug(&manifest.id);
+        let market_pkg_url = format!("{}p/{pkg_slug}/", brand.market_url());
+        rows.push_str(&format!(
+            "<tr><td><a href=\"marketplace/p/{pkg_slug}/\"><code>{}</code></a></td><td>{}</td><td>{}</td><td>{}</td><td><code>{}</code></td><td><a href=\"{market_pkg_url}\">Inspect</a></td></tr>\n",
+            escape_html(&manifest.id),
+            escape_html(manifest.class.as_str()),
+            escape_html(&manifest.version),
+            escape_html(&manifest.license_spdx),
+            escape_html(&manifest.sha256),
+        ));
     }
 
     let name = brand.display_name();
@@ -74,10 +73,7 @@ pub fn render_branded_hub_html(
     let term_stage = render_terminal_stage(
         &format!("srx hub verify · {}", brand.display_name()),
         &[
-            (
-                "tc-dim",
-                "$ srx hub verify --snapshot snapshot.json --root root.json",
-            ),
+            ("tc-dim", "$ srx hub verify --snapshot snapshot.json"),
             (
                 "tc-ok",
                 &format!(
@@ -117,7 +113,7 @@ pub fn render_branded_hub_html(
 <div class=\"rail-cell\"><span class=\"rail-num\">0 B</span><span class=\"rail-lbl\">JS / WASM</span></div>\
 </div></section>\n\
 <div class=\"section-head\"><div><h2>Signed Artifacts</h2><p>Cryptographically verified entries committed in <code>snapshot.json</code>.</p></div></div>\n\
-<div class=\"table-scroll\"><table>\n<thead><tr><th>ID</th><th>Class</th><th>Version</th><th>License</th><th>SHA-256</th></tr></thead>\n<tbody>\n{rows}</tbody>\n</table></div>",
+<div class=\"table-scroll\"><table>\n<thead><tr><th>ID</th><th>Class</th><th>Version</th><th>License</th><th>SHA-256</th><th>Market</th></tr></thead>\n<tbody>\n{rows}</tbody>\n</table></div>",
         name.to_ascii_uppercase(),
         brand.market_url(),
         brand.website_url(),
@@ -170,7 +166,7 @@ pub fn render_branded_app_html(
             "Origin-isolated companion portal for the Shulni (.sn) compiler, effect-checked libraries, and deterministic ISO C11 / WASI 0.3 sandboxes.",
             "Open Shulni Labs",
             "https://shulni.dev/learn/",
-            "cargo xtask check --strict && srx hub verify --snapshot snapshot.json --root root.json",
+            "cargo xtask check --strict && srx hub verify --snapshot snapshot.json",
             "<div class=\"panel\"><h3>Explicit Effects</h3><p>Every I/O, arena, and secret boundary is declared statically before C11 or WASI emission.</p></div>\
 <div class=\"panel\"><h3>Signed .sn Packages</h3><p>Discover and audit packages offline via <code>market.shulni.dev</code> and <code>hub.shulni.dev</code>.</p></div>\
 <div class=\"panel\"><h3>Zero Stored Secrets</h3><p>Static portal ships 0 B JS, 0 B WASM, zero cookies, and strict <code>connect-src 'none'</code>.</p></div>",
@@ -217,13 +213,13 @@ pub fn render_branded_app_html(
             continue;
         };
         let class_slug = manifest.class.as_str();
+        let pkg_slug = package_slug(&manifest.id);
         pkg_rows.push_str(&format!(
-            "<tr><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td><a href=\"{market_base}{}/\">Open shard</a></td></tr>\n",
+            "<tr><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td><a href=\"{market_base}p/{pkg_slug}/\">Inspect package</a></td></tr>\n",
             escape_html(&manifest.id),
             escape_html(class_slug),
             escape_html(&manifest.version),
             escape_html(&manifest.license_spdx),
-            escape_html(&format!("{class_slug}-p0")),
         ));
     }
     if pkg_rows.is_empty() {
@@ -409,10 +405,16 @@ fn render_sitemap_xml(
                 for shard in &mp.shards {
                     urls.push(format!("{origin}marketplace/{}/", shard.shard.shard_id));
                 }
+                for pkg in &mp.packages {
+                    urls.push(format!("{origin}marketplace/p/{}/", pkg.slug));
+                }
             }
             SiteMode::Market => {
                 for shard in &mp.shards {
                     urls.push(format!("{origin}{}/", shard.shard.shard_id));
+                }
+                for pkg in &mp.packages {
+                    urls.push(format!("{origin}p/{}/", pkg.slug));
                 }
             }
             SiteMode::App => {}
@@ -448,8 +450,9 @@ fn render_llms_txt(brand: HubBrand, mode: SiteMode, snapshot: &StaticHubSnapshot
 - [sitemap.xml]({origin}sitemap.xml)\n\
 - [robots.txt]({origin}robots.txt)\n\n\
 ## Offline Verification\n\
-- Verify: `srx hub verify --snapshot snapshot.json --root root.json`\n\
-- Search: `srx hub search --snapshot snapshot.json --root root.json --query term`\n\n\
+- Verify (pinned Trinity root): `srx hub verify --snapshot snapshot.json`\n\
+- Search (pinned Trinity root): `srx hub search --snapshot snapshot.json --query term`\n\
+- Custom root: pass `--root root.json` on either command.\n\n\
 ## Sharbh Trinity Origins\n\
 - [Sharbh Website](https://sharbh.dev/)\n\
 - [Sharbh Hub](https://hub.sharbh.dev/)\n\
@@ -638,6 +641,17 @@ pub fn emit_static_site_dir(
                         },
                     )?;
                 }
+                for pkg in &mp.packages {
+                    let pkg_dir = market_dir.join("p").join(&pkg.slug);
+                    fs::create_dir_all(&pkg_dir).map_err(|e| HubError::InvalidMetadata {
+                        detail: format!("mkdir {}: {e}", pkg_dir.display()),
+                    })?;
+                    fs::write(pkg_dir.join("index.html"), pkg.html.as_bytes()).map_err(|e| {
+                        HubError::InvalidMetadata {
+                            detail: format!("write marketplace/p/{}/index.html: {e}", pkg.slug),
+                        }
+                    })?;
+                }
             }
             SiteMode::Market => {
                 for shard in &mp.shards {
@@ -656,6 +670,17 @@ pub fn emit_static_site_dir(
                             detail: format!("write {}/index.html: {e}", shard.shard.shard_id),
                         },
                     )?;
+                }
+                for pkg in &mp.packages {
+                    let pkg_dir = out_dir.join("p").join(&pkg.slug);
+                    fs::create_dir_all(&pkg_dir).map_err(|e| HubError::InvalidMetadata {
+                        detail: format!("mkdir {}: {e}", pkg_dir.display()),
+                    })?;
+                    fs::write(pkg_dir.join("index.html"), pkg.html.as_bytes()).map_err(|e| {
+                        HubError::InvalidMetadata {
+                            detail: format!("write p/{}/index.html: {e}", pkg.slug),
+                        }
+                    })?;
                 }
             }
             SiteMode::App => {
