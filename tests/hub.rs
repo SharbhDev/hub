@@ -795,7 +795,7 @@ fn marketplace_paginates_105_rows_commits_digests_and_hides_tombstones() {
     assert!(mp.index_html.contains("class=\"apple-hero\""));
     assert!(mp.index_html.contains("class=\"telemetry-rail\""));
     assert!(mp.index_html.contains("class=\"forge-beam\""));
-    assert_eq!(mp.index_html.matches("class=\"pkg-card\"").count(), 18);
+    assert_eq!(mp.index_html.matches("class=\"pkg-card\"").count(), 24);
     assert!(!mp.index_html.contains("removed-pack"));
     assert!(!mp.index_html.contains("/index.html\""));
     assert!(p0.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
@@ -1235,6 +1235,9 @@ fn cli_trinity_brands_and_market_root_layout_enforce_zero_js_invariants() {
                     .join("index.html")
                     .is_file()
             );
+        } else if mode == "app" {
+            assert!(index_html.contains("Workbench Recipes"));
+            assert!(index_html.contains("Verified Brand Packages"));
         }
         let headers = std::fs::read_to_string(out_dir.join("_headers"))
             .unwrap_or_else(|e| panic!("read _headers: {e}"));

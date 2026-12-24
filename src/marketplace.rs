@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_DISPLAY_SUMMARY_BYTES: usize = 512;
-const MAX_INDEX_FEATURED_CARDS: usize = 18;
+const MAX_INDEX_FEATURED_CARDS: usize = 24;
 const AUTO_OPEN_SHARD_THRESHOLD: usize = 15;
 
 /// Trinity brand identity emitted for dedicated static Hub and Marketplace origins.

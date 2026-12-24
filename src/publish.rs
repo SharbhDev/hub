@@ -207,6 +207,107 @@ pub fn render_branded_app_html(
             ),
         ],
     );
+    let market_base = brand.market_url();
+    let mut pkg_rows = String::new();
+    for env in snapshot.manifest_envelopes.values() {
+        let Ok(payload) = decode_base64_bounded(&env.payload, HUB_MAX_SNAPSHOT_BYTES) else {
+            continue;
+        };
+        let Ok(manifest) = serde_json::from_slice::<HubManifest>(&payload) else {
+            continue;
+        };
+        let class_slug = manifest.class.as_str();
+        pkg_rows.push_str(&format!(
+            "<tr><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td><a href=\"{market_base}{}/\">Open shard</a></td></tr>\n",
+            escape_html(&manifest.id),
+            escape_html(class_slug),
+            escape_html(&manifest.version),
+            escape_html(&manifest.license_spdx),
+            escape_html(&format!("{class_slug}-p0")),
+        ));
+    }
+    if pkg_rows.is_empty() {
+        pkg_rows.push_str(
+            "<tr><td colspan=\"5\" class=\"meta\">No signed packages committed yet.</td></tr>\n",
+        );
+    }
+    let recipes: &[(&str, &str, &str)] = match brand {
+        HubBrand::Sharbh => &[
+            (
+                "Verify live snapshot",
+                "srx hub verify --snapshot snapshot.json",
+                "Checks DSSE v1 Ed25519 signatures against compiled-in root-1.",
+            ),
+            (
+                "Search signed catalog",
+                "srx hub search --snapshot snapshot.json --query aranya",
+                "Prints copyable srx plugin add coordinates offline.",
+            ),
+            (
+                "Launch AirgapLocal web",
+                "srx web --airgap-local",
+                "Starts local workspace with zero outbound telemetry.",
+            ),
+            (
+                "Run workspace gate",
+                "cargo xtask validate",
+                "Verifies docs, licenses, tracks, and ASD-STE100 checks.",
+            ),
+        ],
+        HubBrand::Shulni => &[
+            (
+                "Audit effects and arenas",
+                "srx hub search --brand shulni --query effect",
+                "Finds the signed Shulni effect and linear arena checklist.",
+            ),
+            (
+                "Emit strict ISO C11",
+                "cargo xtask check --strict",
+                "Checks Track B -std=c11 -pedantic-errors -Werror hygiene.",
+            ),
+            (
+                "Verify WASI 0.3 sandbox",
+                "srx hub search --brand shulni --query wasi",
+                "Inspects fuel cap, memory limit, and zero-authority rules.",
+            ),
+            (
+                "Verify Hub snapshot",
+                "srx hub verify --snapshot snapshot.json",
+                "Confirms signed Shulni manifests offline against root-1.",
+            ),
+        ],
+        HubBrand::Prangri => &[
+            (
+                "Verify static site gate",
+                "cargo run --release -p pn-site -- check --repo .",
+                "Confirms 0 B JS, 0 B WASM, CSP, and zero broken links.",
+            ),
+            (
+                "Audit 44-state CVD proofs",
+                "srx hub search --brand prangri --query cvd",
+                "Opens the Okabe-Ito contrast and RGB565 quantization checklist.",
+            ),
+            (
+                "Check 0 Hz idle contract",
+                "srx hub search --brand prangri --query strangler",
+                "Checks StranglerSeam dormant idle and 10-primitive display list.",
+            ),
+            (
+                "Verify Hub snapshot",
+                "srx hub verify --snapshot snapshot.json",
+                "Confirms signed Prangri manifests offline against root-1.",
+            ),
+        ],
+    };
+    let mut recipe_rows = String::new();
+    for (label, cmd, note) in recipes {
+        recipe_rows.push_str(&format!(
+            "<tr><td><strong>{}</strong></td><td><pre class=\"card-cmd\"><code>{}</code></pre></td><td>{}</td></tr>\n",
+            escape_html(label),
+            escape_html(cmd),
+            escape_html(note),
+        ));
+    }
     let body = format!(
         "<section class=\"apple-hero\">\n\
 {hero_mark}\
@@ -227,7 +328,11 @@ pub fn render_branded_app_html(
 <div class=\"rail-cell\"><span class=\"rail-num\">{}</span><span class=\"rail-lbl\">Signed Items</span></div>\
 <div class=\"rail-cell\"><span class=\"rail-num\">Airgap</span><span class=\"rail-lbl\">Default Mode</span></div>\
 </div></section>\n\
-<div class=\"grid-3\">{cards}</div>",
+<div class=\"grid-3\">{cards}</div>\n\
+<div class=\"section-head\"><div><h2>Workbench Recipes</h2><p>Zero-cloud local CLI workflows for {name} developers.</p></div></div>\n\
+<div class=\"table-scroll\"><table>\n<thead><tr><th>Workflow</th><th>Command</th><th>Purpose</th></tr></thead>\n<tbody>\n{recipe_rows}</tbody>\n</table></div>\n\
+<div class=\"section-head\"><div><h2>Verified Brand Packages</h2><p>Live signed manifests linked directly to <code>{market_base}</code>.</p></div></div>\n\
+<div class=\"table-scroll\"><table>\n<thead><tr><th>ID</th><th>Class</th><th>Version</th><th>License</th><th>Marketplace</th></tr></thead>\n<tbody>\n{pkg_rows}</tbody>\n</table></div>",
         brand.market_url(),
         brand.hub_url(),
         brand.website_url(),
