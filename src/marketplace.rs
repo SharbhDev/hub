@@ -243,6 +243,71 @@ fn sanitize_slug(raw: &str) -> String {
     }
 }
 
+const MAX_MIRROR_URL_BYTES: usize = 2048;
+
+pub(crate) fn is_safe_https_mirror_url(raw: &str) -> bool {
+    if raw.len() > MAX_MIRROR_URL_BYTES
+        || raw.contains('\\')
+        || raw
+            .chars()
+            .any(|c| c == '\0' || c.is_control() || c.is_whitespace() || is_invisible_format(c))
+    {
+        return false;
+    }
+    let Some(rest) = raw.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let (host, port_opt) = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = after_open.split_once(']') else {
+            return false;
+        };
+        if ipv6.is_empty() || !ipv6.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
+            return false;
+        }
+        let port = if tail.is_empty() {
+            None
+        } else if let Some(p) = tail.strip_prefix(':') {
+            Some(p)
+        } else {
+            return false;
+        };
+        (ipv6, port)
+    } else if let Some((h, p)) = authority.split_once(':') {
+        (h, Some(p))
+    } else {
+        (authority, None)
+    };
+    if !authority.starts_with('[')
+        && (host.is_empty()
+            || host.starts_with('-')
+            || host.starts_with('.')
+            || host.ends_with('.')
+            || host.ends_with('-')
+            || host.contains("..")
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'))
+    {
+        return false;
+    }
+    if let Some(port_str) = port_opt {
+        if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        let Ok(port) = port_str.parse::<u16>() else {
+            return false;
+        };
+        if port == 0 {
+            return false;
+        }
+    }
+    true
+}
+
 fn is_valid_facet(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     !bytes.is_empty()
@@ -488,12 +553,20 @@ fn render_package_detail_html(
     } else {
         let mut items = String::new();
         for (provider, url) in mirrors {
-            items.push_str(&format!(
-                "<li><span class=\"badge\">{}</span> <a href=\"{}\" rel=\"noopener noreferrer\"><code>{}</code></a></li>",
-                escape_html(provider),
-                escape_html(url),
-                escape_html(url),
-            ));
+            if is_safe_https_mirror_url(url) {
+                items.push_str(&format!(
+                    "<li><span class=\"badge\">{}</span> <a href=\"{}\" rel=\"noopener noreferrer\"><code>{}</code></a></li>",
+                    escape_html(provider),
+                    escape_html(url),
+                    escape_html(url),
+                ));
+            } else {
+                items.push_str(&format!(
+                    "<li><span class=\"badge\">{}</span> <code>{}</code></li>",
+                    escape_html(provider),
+                    escape_html(url),
+                ));
+            }
         }
         format!("<dt>Signed Mirrors</dt><dd><ul class=\"mirror-list\">{items}</ul></dd>")
     };
@@ -1232,7 +1305,7 @@ pub fn build_marketplace_shards_with_previews_and_fonts(
         let mirrors: Vec<(&str, &str)> = manifest
             .mirrors
             .iter()
-            .filter(|m| m.url.starts_with("https://"))
+            .filter(|m| is_safe_https_mirror_url(&m.url))
             .map(|m| (m.provider.as_str(), m.url.as_str()))
             .collect();
         mirrors_by_id.insert(manifest.id.as_str(), mirrors);
@@ -1504,7 +1577,82 @@ pub fn build_marketplace_shards_with_previews_and_fonts(
 
 #[cfg(test)]
 mod tests {
-    use super::friendly_listing_title;
+    use super::{
+        HubBrand, SiteMode, friendly_listing_title, is_safe_https_mirror_url,
+        render_package_detail_html,
+    };
+    use crate::tuf::{HubArtifactClass, HubDisplayRow, HubListingStatus, HubTrustTier};
+
+    #[test]
+    fn safe_https_mirror_url_blocks_schemes_credentials_bidi_and_controls() {
+        assert!(is_safe_https_mirror_url(
+            "https://hub.sharbh.dev/objects/pkg.tar.zst"
+        ));
+        assert!(is_safe_https_mirror_url(
+            "https://mirror.example.com:8443/v1/pkg.wasm"
+        ));
+        assert!(is_safe_https_mirror_url("https://[::1]:443/objects/a.bin"));
+        for bad in [
+            "",
+            "http://hub.sharbh.dev/objects/a.bin",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "//evil.example/objects/a.bin",
+            "https://",
+            "https:///path",
+            "https://user:pass@hub.sharbh.dev/a",
+            "https://evil.example\\@hub.sharbh.dev/a",
+            "https://hub.sharbh.dev/a\u{202E}txt",
+            "https://hub.sharbh.dev/a\nb",
+            "https://hub.sharbh.dev:0/a",
+            "https://hub.sharbh.dev:+443/a",
+            "https://-bad.example/a",
+            "https://bad..example/a",
+        ] {
+            assert!(
+                !is_safe_https_mirror_url(bad),
+                "mirror URL must reject: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn render_package_detail_does_not_link_unsafe_mirror_urls() {
+        let row = HubDisplayRow {
+            id: "skills/demo".to_owned(),
+            class: HubArtifactClass::Skill,
+            coordinate: "official/skills/demo@1.0.0".to_owned(),
+            version: "1.0.0".to_owned(),
+            sha256: "a".repeat(64),
+            byte_size: 128,
+            license_spdx: "Apache-2.0".to_owned(),
+            trust_tier: HubTrustTier::SignedManifest,
+            status: HubListingStatus::Active,
+            summary: "Demo skill".to_owned(),
+        };
+        let html = render_package_detail_html(
+            &row,
+            "skills-demo",
+            "skill",
+            "skill",
+            &[
+                ("good", "https://hub.sharbh.dev/objects/demo.tar.zst"),
+                ("xss", "javascript:alert(1)"),
+                ("cred", "https://user:pass@evil.example/demo.tar.zst"),
+            ],
+            None,
+            &[],
+            1,
+            1,
+            0,
+            HubBrand::Sharbh,
+            SiteMode::Hub,
+            "",
+        );
+        assert!(html.contains("href=\"https://hub.sharbh.dev/objects/demo.tar.zst\""));
+        assert!(!html.contains("href=\"javascript:alert(1)\""));
+        assert!(!html.contains("href=\"https://user:pass@evil.example/demo.tar.zst\""));
+    }
 
     #[test]
     fn friendly_listing_title_preserves_canonical_acronyms() {
