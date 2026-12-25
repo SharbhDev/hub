@@ -2301,6 +2301,51 @@ fn catalog_first_slot_filter_parity_and_hub_envelope_metadata() {
     }
     assert!(mp.index_html.contains("<h3 class=\"card-title\">"));
     assert!(mp.index_html.contains("class=\"catalog-bar\""));
+    assert!(css.contains("user-select:all"));
+    assert!(
+        mp.index_html
+            .contains("srx plugin add hub/themes/slot-demo@1.0.0 --egress-tier internet_relay")
+    );
+    assert!(
+        mp.shards
+            .iter()
+            .find(|s| s.shard.facet == "theme")
+            .is_some_and(|s| s.html.contains(
+                "srx plugin add hub/themes/slot-demo@1.0.0 --egress-tier internet_relay"
+            ))
+    );
+    let themes_pos = mp
+        .index_html
+        .find("<span>Themes</span>")
+        .unwrap_or_else(|| panic!("missing Themes pill"));
+    let skills_pos = mp
+        .index_html
+        .find("<span>Skills</span>")
+        .unwrap_or_else(|| panic!("missing Skills pill"));
+    let cedar_pos = mp
+        .index_html
+        .find("<span>Cedar Policies</span>")
+        .unwrap_or_else(|| panic!("missing Cedar Policies pill"));
+    assert!(
+        themes_pos < skills_pos && skills_pos < cedar_pos,
+        "facet pills must follow discovery order"
+    );
+    let card_theme = mp
+        .index_html
+        .find("data-facet=\"theme\"")
+        .unwrap_or_else(|| panic!("missing theme card"));
+    let card_skill = mp
+        .index_html
+        .find("data-facet=\"skill\"")
+        .unwrap_or_else(|| panic!("missing skill card"));
+    let card_cedar = mp
+        .index_html
+        .find("data-facet=\"cedar_policy_pack\"")
+        .unwrap_or_else(|| panic!("missing cedar card"));
+    assert!(
+        card_theme < card_skill && card_skill < card_cedar,
+        "cards must follow discovery order"
+    );
 
     // Verify hub.* internal envelope decoding (Snap v7, CRL e9) + sha-cell + form-action 'none'.
     let mut tv = BTreeMap::new();

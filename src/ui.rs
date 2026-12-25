@@ -562,7 +562,7 @@ a.meta-chip:hover,.endpoint-chip:hover{{border-color:var(--bd-hi);color:var(--ac
 .card-ver{{font-family:var(--mono);font-size:.74rem;color:var(--muted);white-space:nowrap}}\n\
 .card-desc{{margin:0;color:var(--prose);font-size:.9rem;line-height:1.5;flex:1}}\n\
 .card-cmd{{margin:0;padding:.58rem .72rem;border-radius:var(--r-sm);border:1px solid var(--bd);background:var(--band);font-size:.75rem;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}}\n\
-.card-cmd code{{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}}\n\
+.card-cmd code{{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;user-select:all}}\n\
 .card-foot{{display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding-top:.62rem;border-top:1px solid var(--bd);font-size:.8rem;color:var(--muted)}}\n\
 .card-foot a{{display:inline-flex;align-items:center;gap:.28rem;color:var(--ac-hi);text-decoration:none;font-weight:680;white-space:nowrap}}\n\
 .card-foot a:hover{{text-decoration:underline}}\n\

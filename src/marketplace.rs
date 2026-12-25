@@ -708,7 +708,7 @@ fn render_shard_html(
         };
         let install_html = match row.install_command() {
             Some(cmd) => format!(
-                "<p>Install command:</p><pre><code>{}</code></pre>",
+                "<p>Install command:</p><pre class=\"card-cmd\"><code>{} --egress-tier internet_relay</code></pre>",
                 escape_html(&cmd)
             ),
             None => {
@@ -915,28 +915,47 @@ fn render_marketplace_index_html(
         }
     }
 
-    let facet_count = by_facet.len();
+    fn facet_sort_key(facet: &str) -> (u8, &str) {
+        let rank = match facet {
+            "theme" => 0,
+            "skill" => 1,
+            "cedar_policy_pack" => 2,
+            "eval_smoke_suite" => 3,
+            "wasi_plugin" => 4,
+            "model_weight" => 5,
+            _ => 6,
+        };
+        (rank, facet)
+    }
+    let mut ordered_facets: Vec<&str> = by_facet.keys().copied().collect();
+    ordered_facets.sort_by_key(|f| facet_sort_key(f));
+
+    let facet_count = ordered_facets.len();
     let inline_filter =
         total_visible_listings <= INDEX_INLINE_FILTER_CAP && facet_count <= MAX_FACET_SLOTS;
-    let slot_by_facet: BTreeMap<&str, usize> = by_facet
-        .keys()
+    let slot_by_facet: BTreeMap<&str, usize> = ordered_facets
+        .iter()
         .enumerate()
         .map(|(i, facet)| (*facet, i))
         .collect();
 
     let mut selected_cards: Vec<(&str, &HubDisplayRow, String)> = Vec::new();
     if inline_filter {
-        for (facet, items) in &rows_by_facet {
-            for (row, detail_slug) in items {
-                selected_cards.push((*facet, *row, detail_slug.clone()));
+        for facet in &ordered_facets {
+            if let Some(items) = rows_by_facet.get(facet) {
+                for (row, detail_slug) in items {
+                    selected_cards.push((*facet, *row, detail_slug.clone()));
+                }
             }
         }
     } else {
         let mut cursor = 0usize;
         while selected_cards.len() < INDEX_PAGINATED_PREVIEW_CAP {
             let mut added = false;
-            for (facet, items) in &rows_by_facet {
-                if let Some((row, detail_slug)) = items.get(cursor) {
+            for facet in &ordered_facets {
+                if let Some(items) = rows_by_facet.get(facet)
+                    && let Some((row, detail_slug)) = items.get(cursor)
+                {
                     selected_cards.push((*facet, *row, detail_slug.clone()));
                     added = true;
                     if selected_cards.len() >= INDEX_PAGINATED_PREVIEW_CAP {
@@ -974,7 +993,7 @@ fn render_marketplace_index_html(
         let pretty_title = friendly_listing_title(&row.id);
         let cmd_html = match row.install_command() {
             Some(cmd) => format!(
-                "<pre class=\"card-cmd\"><code>{}</code></pre>",
+                "<pre class=\"card-cmd\"><code>{} --egress-tier internet_relay</code></pre>",
                 escape_html(&cmd)
             ),
             None => String::new(),
@@ -1019,7 +1038,10 @@ fn render_marketplace_index_html(
             "<a class=\"filter-pill\" href=\"#shards\"><span>All</span><span class=\"facet-count\">{total_visible_listings}</span></a>\n"
         ));
     }
-    for (facet, (pages, visible, total, first_id)) in &by_facet {
+    for facet in &ordered_facets {
+        let Some((pages, visible, total, first_id)) = by_facet.get(facet) else {
+            continue;
+        };
         let target = first_id.unwrap_or(*facet);
         let target_esc = escape_html(target);
         let facet_esc = escape_html(facet);
