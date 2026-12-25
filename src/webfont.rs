@@ -141,7 +141,32 @@ const fn unix_o_nonblock() -> i32 {
     }
 }
 
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), HubError> {
+    for ancestor in dir.ancestors() {
+        if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+            continue;
+        }
+        if let Ok(meta) = fs::symlink_metadata(ancestor)
+            && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+        {
+            return Err(invalid(format!(
+                "webfont directory ancestor '{}' must be a regular non-symlink directory",
+                ancestor.display()
+            )));
+        }
+    }
     match fs::symlink_metadata(dir) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
@@ -190,11 +215,21 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), HubError> {
     let mut file = opts
         .open(&tmp_path)
         .map_err(|e| invalid(format!("create temp '{}': {e}", tmp_path.display())))?;
-    if let Err(err) = file.write_all(bytes) {
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
         let _ = fs::remove_file(&tmp_path);
         return Err(invalid(format!("write '{}': {err}", path.display())));
     }
     drop(file);
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(invalid(format!(
+            "refusing to overwrite non-regular or symlink webfont target '{}'",
+            path.display()
+        )));
+    }
     if let Err(err) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(invalid(format!("rename '{}': {err}", path.display())));
@@ -880,6 +915,12 @@ mod tests {
             .unwrap_or_else(|e| panic!("symlink out/fonts: {e}"));
 
         assert!(stage_webfonts(&fonts_dir, &out_dir).is_err());
+
+        let sym_out = dir.join("sym-dist");
+        symlink(&target_dir, &sym_out).unwrap_or_else(|e| panic!("symlink sym-dist: {e}"));
+        assert!(stage_webfonts(&fonts_dir, &sym_out.join("nested")).is_err());
+        assert!(!target_dir.join("nested").exists());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
