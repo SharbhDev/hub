@@ -6,8 +6,13 @@ use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::path::Path;
 
-#[cfg(target_os = "linux")]
-const UNIX_O_NOFOLLOW: i32 = 0x20000;
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const UNIX_O_NOFOLLOW: i32 = 0o100000;
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0o400000;
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",
@@ -122,13 +127,158 @@ pub fn compute_bep52_merkle_root_from_pieces(piece_hashes: &[[u8; 32]]) -> [u8; 
     reduce_merkle_level(piece_hashes.to_vec())
 }
 
+const MAX_HOST_BYTES: usize = 255;
+
+fn is_non_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || o[0] == 0
+        || (o[0] == 100 && (64..=127).contains(&o[1]))
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        || (o[0] == 198 && matches!(o[1], 18 | 19))
+        || o[0] >= 240
+}
+
+fn is_valid_public_host(host: &str) -> bool {
+    if host.is_empty()
+        || host.len() > MAX_HOST_BYTES
+        || host.starts_with('.')
+        || host.ends_with('.')
+    {
+        return false;
+    }
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        return !is_non_public_ipv4(ip);
+    }
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".home.arpa")
+        || !lower.contains('.')
+    {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn is_safe_mirror_path(path: &str) -> bool {
+    if !path.starts_with('/')
+        || path.len() < 2
+        || path.contains("//")
+        || path.split('/').any(|seg| seg == "." || seg == "..")
+    {
+        return false;
+    }
+    let bytes = path.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let (Some(&hi_b), Some(&lo_b)) = (bytes.get(i + 1), bytes.get(i + 2)) else {
+                return false;
+            };
+            let (Some(hi), Some(lo)) = (hex_nibble(hi_b), hex_nibble(lo_b)) else {
+                return false;
+            };
+            let decoded = (hi << 4) | lo;
+            if matches!(decoded, 0 | b'.' | b'/' | b'\\') {
+                return false;
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    true
+}
+
 fn validate_mirror_url(raw: &str) -> Result<(), String> {
-    if !raw.starts_with("https://")
-        || raw.len() > MAX_MIRROR_URL_BYTES
-        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+    let Some(rest) = raw.strip_prefix("https://") else {
+        return Err("mirror URL must use https://".to_owned());
+    };
+    if raw.len() > MAX_MIRROR_URL_BYTES
+        || !raw.bytes().all(|b| {
+            b.is_ascii_graphic()
+                && !matches!(
+                    b,
+                    b'\''
+                        | b'"'
+                        | b'`'
+                        | b'$'
+                        | b';'
+                        | b'&'
+                        | b'|'
+                        | b'<'
+                        | b'>'
+                        | b'('
+                        | b')'
+                        | b'{'
+                        | b'}'
+                        | b'\\'
+                        | b'*'
+                        | b'?'
+                        | b'#'
+                        | b'!'
+                        | b'['
+                        | b']'
+                        | b'@'
+                )
+        })
     {
         return Err(
-            "mirror URL must use https:// and contain no whitespace or controls".to_owned(),
+            "mirror URL must be printable ASCII without whitespace, controls, userinfo, or shell metacharacters"
+                .to_owned(),
+        );
+    }
+    let Some(slash_idx) = rest.find('/') else {
+        return Err("mirror URL must include a non-empty object path".to_owned());
+    };
+    let authority = &rest[..slash_idx];
+    let path = &rest[slash_idx..];
+    let host = match authority.split_once(':') {
+        Some((h, port_str)) => {
+            if port_str.is_empty()
+                || port_str.starts_with('0')
+                || !port_str.bytes().all(|b| b.is_ascii_digit())
+                || port_str.parse::<u16>().is_err()
+            {
+                return Err("mirror URL port must be a valid decimal port in 1..=65535".to_owned());
+            }
+            h
+        }
+        None => authority,
+    };
+    if !is_valid_public_host(host) {
+        return Err("mirror URL host must be a valid public DNS name or IPv4 address".to_owned());
+    }
+    if !is_safe_mirror_path(path) {
+        return Err(
+            "mirror URL path must not contain empty, traversal, or encoded separator segments"
+                .to_owned(),
         );
     }
     Ok(())
@@ -279,5 +429,59 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_mirror_url_accepts_public_https_and_rejects_injection_or_ssrf() {
+        assert!(validate_mirror_url("https://hub.sharbh.dev/webseed/demo.bin").is_ok());
+        assert!(
+            validate_mirror_url("https://cdn.example.com:8443/objects/model%20v1.gguf").is_ok()
+        );
+        assert!(validate_mirror_url("https://93.184.216.34/weights/model.gguf").is_ok());
+
+        for bad in [
+            "http://hub.sharbh.dev/webseed/demo.bin",
+            "https://hub.sharbh.dev",
+            "https://hub.sharbh.dev/",
+            "https:///webseed/demo.bin",
+            "https://user:pass@hub.sharbh.dev/webseed/demo.bin",
+            "https://hub.sharbh.dev/a;rm${IFS}-rf${IFS}/",
+            "https://hub.sharbh.dev/a$(id)",
+            "https://hub.sharbh.dev/a`id`",
+            "https://hub.sharbh.dev/a|cat",
+            "https://hub.sharbh.dev/a&bg",
+            "https://hub.sharbh.dev/a'quote",
+            "https://hub.sharbh.dev/a\"quote",
+            "https://hub.sharbh.dev/a\\b",
+            "https://hub.sharbh.dev/a?q=1",
+            "https://hub.sharbh.dev/a#frag",
+            "https://hub.sharbh.dev/a[0]",
+            "https://localhost/demo.bin",
+            "https://sub.localhost/demo.bin",
+            "https://box.local/demo.bin",
+            "https://svc.internal/demo.bin",
+            "https://metadata/computeMetadata/v1",
+            "https://127.0.0.1/demo.bin",
+            "https://10.0.0.5/demo.bin",
+            "https://169.254.169.254/latest/meta-data",
+            "https://100.64.0.1/demo.bin",
+            "https://0.0.0.1/demo.bin",
+            "https://240.0.0.1/demo.bin",
+            "https://hub.sharbh.dev:0/demo.bin",
+            "https://hub.sharbh.dev:0443/demo.bin",
+            "https://hub.sharbh.dev:70000/demo.bin",
+            "https://hub.sharbh.dev/../secret.bin",
+            "https://hub.sharbh.dev/a//b.bin",
+            "https://hub.sharbh.dev/%2e%2e/secret.bin",
+            "https://hub.sharbh.dev/%2fsecret.bin",
+            "https://hub.sharbh.dev/%5csecret.bin",
+            "https://hub.sharbh.dev/%00secret.bin",
+            "https://hub.sharbh.dev/demo\u{202E}.bin",
+        ] {
+            assert!(
+                validate_mirror_url(bad).is_err(),
+                "mirror URL should be rejected: {bad:?}"
+            );
+        }
     }
 }
