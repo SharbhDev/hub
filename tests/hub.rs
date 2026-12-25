@@ -2466,3 +2466,58 @@ fn market_pins_brand_flagship_theme_first() {
         );
     }
 }
+
+#[test]
+fn catalog_bar_renders_trinity_tap_switcher_across_hub_and_market() {
+    let base = std::env::temp_dir().join(format!("srx-hub-tap-switcher-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let bin = env!("CARGO_BIN_EXE_srx-hub");
+
+    for brand in ["sharbh", "shulni", "prangri"] {
+        for mode in ["hub", "market"] {
+            let out_dir = base.join(format!("{brand}-{mode}"));
+            let status = std::process::Command::new(bin)
+                .args(["demo-publish", "--brand", brand, "--mode", mode, "--out"])
+                .arg(&out_dir)
+                .status()
+                .unwrap_or_else(|e| panic!("demo-publish {brand}/{mode}: {e}"));
+            assert!(status.success(), "demo-publish {brand}/{mode} failed");
+
+            let html = std::fs::read_to_string(out_dir.join("index.html"))
+                .unwrap_or_else(|e| panic!("read {brand}/{mode} index.html: {e}"));
+            assert!(
+                html.len() <= 122_880,
+                "{brand}/{mode} html exceeds 122,880 B: {}",
+                html.len()
+            );
+            let lower = html.to_ascii_lowercase();
+            assert!(!lower.contains("<script"));
+            assert!(!lower.contains("style="));
+            assert!(html.contains("aria-label=\"Trinity taps\""));
+
+            let prefix = if mode == "hub" { "hub" } else { "market" };
+            for peer in ["sharbh", "shulni", "prangri"] {
+                let expected_url = format!("https://{prefix}.{peer}.dev/");
+                assert!(
+                    html.contains(&expected_url),
+                    "{brand}/{mode} missing {expected_url}"
+                );
+                let active_link =
+                    format!("<a class=\"tap-pill\" href=\"{expected_url}\" aria-current=\"page\">");
+                if peer == brand {
+                    assert!(
+                        html.contains(&active_link),
+                        "{brand}/{mode} missing active tap link {active_link}"
+                    );
+                } else {
+                    assert!(
+                        !html.contains(&active_link),
+                        "{brand}/{mode} unexpectedly marked {peer} active"
+                    );
+                }
+            }
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}

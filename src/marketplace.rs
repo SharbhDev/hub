@@ -1095,12 +1095,16 @@ fn render_marketplace_index_html(
 <a class=\"meta-chip\" href=\"/snapshot.json\">Snap v{snapshot_version}</a>\
 <a class=\"meta-chip\" href=\"#verify\">CRL e{revocation_epoch}</a>"
     );
+    let tap_switcher = crate::ui::render_trinity_tap_switcher(brand, SiteMode::Market);
     let controls_html = if facet_count > 0 {
         format!(
-            "<div class=\"filter-bar\" role=\"group\" aria-label=\"Filter catalog by facet\">\n{filter_pills}</div>"
+            "<div class=\"catalog-controls-row\">\n\
+<div class=\"filter-bar\" role=\"group\" aria-label=\"Filter catalog by facet\">\n{filter_pills}</div>\n\
+{tap_switcher}\n\
+</div>"
         )
     } else {
-        String::new()
+        format!("<div class=\"catalog-controls-row\">\n{tap_switcher}\n</div>")
     };
     let catalog_bar = crate::ui::render_catalog_bar(
         &format!("{name} Marketplace"),

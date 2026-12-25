@@ -521,6 +521,12 @@ h3{{font-size:1.06rem;font-weight:700;margin:1.1rem 0 .4rem}}\n\
 .meta-chip,.endpoint-chip{{display:inline-flex;align-items:center;gap:.26rem;padding:.18rem .58rem;border-radius:var(--pill);border:1px solid var(--bd);background:var(--panel);color:var(--prose);text-decoration:none;font-family:var(--mono);font-size:.73rem;font-weight:650;white-space:nowrap;transition:border-color 140ms ease,color 140ms ease,background-color 140ms ease}}\n\
 a.meta-chip:hover,.endpoint-chip:hover{{border-color:var(--bd-hi);color:var(--ac-hi);background:var(--elev)}}\n\
 .catalog-endpoints{{display:flex;flex-wrap:wrap;align-items:center;gap:.38rem}}\n\
+.catalog-controls-row{{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.45rem .75rem}}\n\
+.tap-switcher{{display:inline-flex;flex-wrap:wrap;align-items:center;gap:.3rem}}\n\
+.tap-pill{{display:inline-flex;align-items:center;min-height:30px;padding:0 .66rem;border-radius:var(--pill);border:1px solid var(--bd);background:var(--panel);color:var(--prose);text-decoration:none;font-family:var(--mono);font-size:.74rem;font-weight:650;white-space:nowrap;transition:border-color 140ms ease,color 140ms ease,background-color 140ms ease}}\n\
+.tap-pill:hover{{border-color:var(--bd-hi);color:var(--ac-hi);background:var(--elev)}}\n\
+.tap-pill:focus-visible{{outline:2px solid var(--ac-hi);outline-offset:2px}}\n\
+.tap-pill[aria-current=\"page\"]{{border-color:var(--ac);background:var(--ac-soft);color:var(--ac-hi)}}\n\
 .filter-bar{{display:flex;flex-wrap:wrap;gap:.4rem;margin:0}}\n\
 .filter-pill{{display:inline-flex;align-items:center;gap:.4rem;min-height:34px;padding:0 .78rem;border-radius:var(--pill);border:1px solid var(--bd);background:var(--panel);color:var(--prose);text-decoration:none;font-size:.82rem;font-weight:640;cursor:pointer;white-space:nowrap;transition:background-color 140ms ease,border-color 140ms ease,color 140ms ease}}\n\
 .filter-pill:hover{{border-color:var(--bd-hi);color:var(--ink);background:var(--elev)}}\n\
@@ -935,6 +941,29 @@ pub fn render_terminal_stage(label: &str, lines: &[(&str, &str)]) -> String {
 </div></div></div>",
         escape_html(label),
     )
+}
+
+/// Renders the zero-JS inline Trinity tap switcher links for `hub.*` and `market.*` catalog bars.
+pub fn render_trinity_tap_switcher(active: HubBrand, mode: SiteMode) -> String {
+    let mut out = String::from("<nav class=\"tap-switcher\" aria-label=\"Trinity taps\">");
+    for b in HubBrand::ALL {
+        let label = match b {
+            HubBrand::Sharbh => "Sharbh (hub)",
+            HubBrand::Shulni => "Shulni",
+            HubBrand::Prangri => "Prangri",
+        };
+        let current = if b == active {
+            " aria-current=\"page\""
+        } else {
+            ""
+        };
+        out.push_str(&format!(
+            "<a class=\"tap-pill\" href=\"{}\"{current}>{label}</a>",
+            b.origin_url(mode),
+        ));
+    }
+    out.push_str("</nav>");
+    out
 }
 
 /// Renders the compact single-band catalog header bar shared by `hub.*`, `market.*`, and shard pages.

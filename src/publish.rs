@@ -9,7 +9,7 @@ use crate::tuf::{
 use crate::ui::{
     FoundryPage, ICON_ARROW_RIGHT, brand_favicon_svg, brand_mark_img,
     css_asset_filename_with_fonts, escape_html, render_catalog_bar, render_foundry_css_with_fonts,
-    render_foundry_page, render_terminal_stage,
+    render_foundry_page, render_terminal_stage, render_trinity_tap_switcher,
 };
 use serde::Serialize;
 use std::fs::{self, OpenOptions};
@@ -322,19 +322,25 @@ fn render_branded_hub_html_with_fonts(
 <span class=\"meta-chip\" title=\"Expires {expires_date}\">Exp {expires_day}</span>",
         root.version, snap_meta.version, rev_meta.epoch,
     );
-    let controls_html = "<div class=\"catalog-endpoints\">\
+    let tap_switcher = render_trinity_tap_switcher(brand, SiteMode::Hub);
+    let controls_html = format!(
+        "<div class=\"catalog-controls-row\">\n\
+<div class=\"catalog-endpoints\">\
 <a class=\"endpoint-chip\" href=\"/marketplace/\">Browse Cards</a>\
 <a class=\"endpoint-chip\" href=\"/snapshot.json\">snapshot.json</a>\
 <a class=\"endpoint-chip\" href=\"/root.json\">root.json</a>\
 <a class=\"endpoint-chip\" href=\"/index.json\">index.json</a>\
 <a class=\"endpoint-chip\" href=\"/llms.txt\">llms.txt</a>\
 <a class=\"endpoint-chip\" href=\"/feed.xml\">feed.xml</a>\
-</div>";
+</div>\n\
+{tap_switcher}\n\
+</div>"
+    );
     let catalog_bar = render_catalog_bar(
         &format!("{name} Hub"),
         "Signed artifact index verified offline against root.json and snapshot.json.",
         &meta_html,
-        controls_html,
+        &controls_html,
     );
 
     let faq = {
