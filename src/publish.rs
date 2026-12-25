@@ -19,7 +19,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const UNIX_O_NOFOLLOW: i32 = 0x10000;
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
 const UNIX_O_NOFOLLOW: i32 = 0x20000;
 #[cfg(any(
     target_os = "macos",
@@ -69,7 +74,34 @@ const UNIX_O_NONBLOCK: i32 = 0x0004;
 ))]
 const UNIX_O_NONBLOCK: i32 = 0;
 
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), HubError> {
+    for ancestor in dir.ancestors() {
+        if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+            continue;
+        }
+        if let Ok(meta) = fs::symlink_metadata(ancestor)
+            && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+        {
+            return Err(HubError::InvalidMetadata {
+                detail: format!(
+                    "refusing to write under symlink or non-directory ancestor {}",
+                    ancestor.display()
+                ),
+            });
+        }
+    }
     fs::create_dir_all(dir).map_err(|e| HubError::InvalidMetadata {
         detail: format!("mkdir {}: {e}", dir.display()),
     })?;
@@ -1354,5 +1386,25 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod publish_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn ensure_safe_dir_nofollow_rejects_symlink_ancestor_before_mkdir() {
+        let base = std::env::temp_dir().join(format!("srx-hub-pub-anc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let real = base.join("real");
+        let link = base.join("link");
+        let _ = fs::create_dir_all(&real);
+        let _ = std::os::unix::fs::symlink(&real, &link);
+
+        let nested = link.join("nested").join("deep");
+        assert!(ensure_safe_dir_nofollow(&nested).is_err());
+        assert!(!real.join("nested").exists());
+        let _ = fs::remove_dir_all(&base);
     }
 }
