@@ -14,10 +14,59 @@ const fn brand_showcase_url(brand: HubBrand) -> &'static str {
     }
 }
 
+fn sanitize_svg_id_prefix(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect();
+    if cleaned.is_empty() {
+        "mark".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+fn sanitize_css_class_list(raw: &str) -> String {
+    let mut out = String::new();
+    for token in raw.split_ascii_whitespace() {
+        let cleaned: String = token
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .collect();
+        if !cleaned.is_empty() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(&cleaned);
+        }
+    }
+    out
+}
+
+fn sanitize_link_href(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'))
+    {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        return escape_html(trimmed);
+    }
+    if trimmed.starts_with("//") || trimmed.contains(':') {
+        return String::new();
+    }
+    escape_html(trimmed)
+}
+
 /// Renders an inline `<img>` referencing `/mark.svg` matching the three parent sites.
 pub fn brand_mark_img(class_name: &str, size: u32) -> String {
+    let safe_class = sanitize_css_class_list(class_name);
     format!(
-        "<img class=\"{class_name}\" src=\"/mark.svg\" alt=\"\" width=\"{size}\" height=\"{size}\">"
+        "<img class=\"{safe_class}\" src=\"/mark.svg\" alt=\"\" width=\"{size}\" height=\"{size}\">"
     )
 }
 
@@ -786,9 +835,11 @@ fn brand_mark_inner(brand: HubBrand, id_prefix: &str) -> String {
 /// Sculpted inline SVG brand mark matching `brand/assets/mark.svg` across all 3 Trinity repos.
 /// `id_prefix` prevents gradient ID collisions when rendered in both header and hero.
 pub fn brand_mark_svg(brand: HubBrand, id_prefix: &str, class_name: &str, size: u32) -> String {
+    let safe_prefix = sanitize_svg_id_prefix(id_prefix);
+    let safe_class = sanitize_css_class_list(class_name);
     format!(
-        "<svg class=\"{class_name}\" viewBox=\"0 0 256 256\" width=\"{size}\" height=\"{size}\" role=\"img\" aria-hidden=\"true\">{}</svg>",
-        brand_mark_inner(brand, id_prefix),
+        "<svg class=\"{safe_class}\" viewBox=\"0 0 256 256\" width=\"{size}\" height=\"{size}\" role=\"img\" aria-hidden=\"true\">{}</svg>",
+        brand_mark_inner(brand, &safe_prefix),
     )
 }
 
@@ -847,10 +898,18 @@ pub fn theme_swatch_bar(id: &str) -> Option<String> {
 pub fn render_terminal_stage(label: &str, lines: &[(&str, &str)]) -> String {
     let mut body = String::new();
     for (cls, text) in lines {
-        body.push_str(&format!(
-            "<span class=\"tc-line {cls}\">{}</span>",
-            escape_html(text)
-        ));
+        let safe_cls = sanitize_css_class_list(cls);
+        if safe_cls.is_empty() {
+            body.push_str(&format!(
+                "<span class=\"tc-line\">{}</span>",
+                escape_html(text)
+            ));
+        } else {
+            body.push_str(&format!(
+                "<span class=\"tc-line {safe_cls}\">{}</span>",
+                escape_html(text)
+            ));
+        }
     }
     format!(
         "<div class=\"apple-hero-stage\"><div class=\"forge-beam\"><div class=\"ade-stage\">\
@@ -1054,18 +1113,84 @@ pub fn render_foundry_page(page: &FoundryPage<'_>) -> String {
         p.l_canvas,
         escape_html(page.title),
         escape_html(page.description),
-        escape_html(page.canonical),
+        sanitize_link_href(page.canonical),
         escape_html(page.title),
         escape_html(page.description),
-        escape_html(page.canonical),
+        sanitize_link_href(page.canonical),
         page.brand.website_url(),
         escape_html(page.title),
         page.brand.website_url(),
-        escape_html(page.css_href),
+        sanitize_link_href(page.css_href),
         page.brand.origin_url(page.mode),
         escape_html(page.pill_label),
         page.brand.repo_url(),
         page.body_html,
         page.brand.repo_url(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_svg_and_img_attributes_against_breakout() {
+        let img = brand_mark_img("hero-mark\" onload=\"alert(1)", 64);
+        assert!(img.contains("class=\"hero-mark onloadalert1\""));
+        assert!(!img.contains("onload=\""));
+
+        let svg = brand_mark_svg(
+            HubBrand::Sharbh,
+            "hdr\"><script>alert(1)</script>",
+            "mark\" onclick=\"x",
+            48,
+        );
+        assert!(!svg.contains("<script>"));
+        assert!(!svg.contains("onclick=\""));
+        assert!(svg.contains("id=\"hdrscriptalert1script-bg\""));
+
+        let empty_prefix = brand_mark_svg(HubBrand::Shulni, "\"><!", "ok_cls", 32);
+        assert!(empty_prefix.contains("id=\"mark-bg\""));
+    }
+
+    #[test]
+    fn sanitizes_terminal_stage_classes_and_foundry_page_hrefs() {
+        let term = render_terminal_stage(
+            "demo <tag>",
+            &[
+                ("tc-ok\" onmouseover=\"alert(1)", "$ srx verify"),
+                ("!!!", "plain"),
+            ],
+        );
+        assert!(!term.contains("onmouseover=\""));
+        assert!(term.contains("<span class=\"tc-line\">plain</span>"));
+
+        let page = render_foundry_page(&FoundryPage {
+            brand: HubBrand::Sharbh,
+            mode: SiteMode::Hub,
+            title: "Hub",
+            description: "Desc",
+            canonical: "javascript:alert(1)",
+            css_href: "//evil.example/a.css",
+            body_html: "<p>ok</p>",
+            pill_label: "OK",
+            pill_ok: true,
+        });
+        assert!(!page.contains("javascript:"));
+        assert!(!page.contains("//evil.example"));
+
+        let valid_page = render_foundry_page(&FoundryPage {
+            brand: HubBrand::Prangri,
+            mode: SiteMode::Market,
+            title: "Market",
+            description: "Desc",
+            canonical: "https://market.prangri.dev/",
+            css_href: "/style-abcdef012345.css",
+            body_html: "<p>ok</p>",
+            pill_label: "OK",
+            pill_ok: true,
+        });
+        assert!(valid_page.contains("href=\"https://market.prangri.dev/\""));
+        assert!(valid_page.contains("href=\"/style-abcdef012345.css\""));
+    }
 }
