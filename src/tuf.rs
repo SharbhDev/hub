@@ -812,11 +812,47 @@ pub fn verify_static_hub_snapshot(
         serde_json::from_slice(snapshot_json).map_err(|e| HubError::InvalidMetadata {
             detail: format!("snapshot JSON: {e}"),
         })?;
+    if pkg.schema_version != HUB_SNAPSHOT_SCHEMA_VERSION {
+        return Err(HubError::InvalidMetadata {
+            detail: format!("unsupported snapshot schema_version {}", pkg.schema_version),
+        });
+    }
     let empty_rev = BTreeSet::new();
+    if pkg.root_envelope.signatures.len() > 32 {
+        return Err(HubError::Dsse(DsseError::SignatureInvalid {
+            detail: "root signature count must be 1..=32".to_owned(),
+        }));
+    }
+    let pinned_root_keys: BTreeSet<&str> = pinned_root
+        .root
+        .key_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let mut pinned_sigs = Vec::new();
+    let mut extra_sigs = Vec::new();
+    let mut seen_root_keyids = BTreeSet::new();
+    for sig in &pkg.root_envelope.signatures {
+        if !seen_root_keyids.insert(sig.keyid.as_str()) {
+            return Err(HubError::Dsse(DsseError::SignatureInvalid {
+                detail: format!("duplicate root signature keyid '{}'", sig.keyid),
+            }));
+        }
+        if pinned_root_keys.contains(sig.keyid.as_str()) {
+            pinned_sigs.push(sig.clone());
+        } else {
+            extra_sigs.push(sig.clone());
+        }
+    }
+    let pinned_root_env = HubDsseEnvelope {
+        payload_type: pkg.root_envelope.payload_type.clone(),
+        payload: pkg.root_envelope.payload.clone(),
+        signatures: pinned_sigs,
+    };
     let (root_bytes, _) = verify_dsse_threshold(
         "root",
         HUB_DSSE_ROOT_PAYLOAD_TYPE,
-        &pkg.root_envelope,
+        &pinned_root_env,
         &pinned_root.keys,
         &pinned_root.root,
         &empty_rev,
@@ -826,6 +862,14 @@ pub fn verify_static_hub_snapshot(
         serde_json::from_slice(&root_bytes).map_err(|e| HubError::InvalidMetadata {
             detail: format!("root JSON: {e}"),
         })?;
+    if active_root.schema_version != HUB_SNAPSHOT_SCHEMA_VERSION {
+        return Err(HubError::InvalidMetadata {
+            detail: format!(
+                "unsupported root schema_version {}",
+                active_root.schema_version
+            ),
+        });
+    }
     let min_root = pinned_root.version.max(local_state.root_version);
     if active_root.version < min_root {
         return Err(HubError::RollbackDetected {
@@ -833,6 +877,52 @@ pub fn verify_static_hub_snapshot(
             incoming: active_root.version,
             pinned: min_root,
         });
+    }
+    if active_root.version > pinned_root.version {
+        let active_root_keys: BTreeSet<&str> = active_root
+            .root
+            .key_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
+        for extra in &extra_sigs {
+            if !active_root_keys.contains(extra.keyid.as_str()) {
+                return Err(HubError::Dsse(DsseError::SignatureInvalid {
+                    detail: format!("unauthorized root rotation signer '{}'", extra.keyid),
+                }));
+            }
+        }
+        let active_sigs: Vec<_> = pkg
+            .root_envelope
+            .signatures
+            .iter()
+            .filter(|sig| active_root_keys.contains(sig.keyid.as_str()))
+            .cloned()
+            .collect();
+        let active_root_env = HubDsseEnvelope {
+            payload_type: pkg.root_envelope.payload_type.clone(),
+            payload: pkg.root_envelope.payload.clone(),
+            signatures: active_sigs,
+        };
+        let _ = verify_dsse_threshold(
+            "root",
+            HUB_DSSE_ROOT_PAYLOAD_TYPE,
+            &active_root_env,
+            &active_root.keys,
+            &active_root.root,
+            &empty_rev,
+            MAX_TUF_METADATA_BYTES,
+        )?;
+    } else if !extra_sigs.is_empty() {
+        let _ = verify_dsse_threshold(
+            "root",
+            HUB_DSSE_ROOT_PAYLOAD_TYPE,
+            &pkg.root_envelope,
+            &pinned_root.keys,
+            &pinned_root.root,
+            &empty_rev,
+            MAX_TUF_METADATA_BYTES,
+        )?;
     }
     if active_root.expires_utc_secs <= now_utc_secs {
         return Err(HubError::MetadataExpired {
@@ -928,6 +1018,30 @@ pub fn verify_static_hub_snapshot(
             expires_utc_secs: snapshot.expires_utc_secs,
         });
     }
+    if snapshot.version != timestamp.snapshot_version {
+        return Err(HubError::InvalidMetadata {
+            detail: format!(
+                "snapshot version {} does not match timestamp snapshot_version {}",
+                snapshot.version, timestamp.snapshot_version
+            ),
+        });
+    }
+    if snapshot.revocation_epoch != timestamp.revocation_epoch {
+        return Err(HubError::InvalidMetadata {
+            detail: format!(
+                "snapshot revocation_epoch {} does not match timestamp revocation_epoch {}",
+                snapshot.revocation_epoch, timestamp.revocation_epoch
+            ),
+        });
+    }
+    if revocation.epoch != snapshot.revocation_epoch {
+        return Err(HubError::InvalidMetadata {
+            detail: format!(
+                "revocation epoch {} does not match snapshot revocation_epoch {}",
+                revocation.epoch, snapshot.revocation_epoch
+            ),
+        });
+    }
     ct_eq_sha256(&rev_bytes, &snapshot.revocation_sha256, "revocation")?;
     validate_display_shard_digests(&snapshot.display_shards)?;
 
@@ -954,10 +1068,40 @@ pub fn verify_static_hub_snapshot(
             MAX_TUF_METADATA_BYTES,
         )?;
         ct_eq_sha256(&t_bytes, &meta.sha256, class.as_str())?;
+        if t_bytes.len() as u64 != meta.bytes {
+            return Err(HubError::DigestMismatch {
+                context: format!("targets byte length for {}", class.as_str()),
+            });
+        }
         let targets: TufTargetsMetadata =
             serde_json::from_slice(&t_bytes).map_err(|e| HubError::InvalidMetadata {
                 detail: format!("targets JSON: {e}"),
             })?;
+        if targets.class != class {
+            return Err(HubError::InvalidMetadata {
+                detail: format!(
+                    "targets class '{}' does not match delegated class '{}'",
+                    targets.class.as_str(),
+                    class.as_str()
+                ),
+            });
+        }
+        if targets.version != meta.version {
+            return Err(HubError::InvalidMetadata {
+                detail: format!(
+                    "targets version {} for '{}' does not match snapshot version {}",
+                    targets.version,
+                    class.as_str(),
+                    meta.version
+                ),
+            });
+        }
+        if targets.expires_utc_secs <= now_utc_secs {
+            return Err(HubError::MetadataExpired {
+                role: class.as_str().to_owned(),
+                expires_utc_secs: targets.expires_utc_secs,
+            });
+        }
         if let Some(&prev) = local_state.targets_versions.get(&class)
             && targets.version < prev
         {
@@ -1008,6 +1152,36 @@ pub fn verify_static_hub_snapshot(
             serde_json::from_slice(&m_bytes).map_err(|e| HubError::InvalidMetadata {
                 detail: format!("manifest JSON '{id}': {e}"),
             })?;
+        if manifest.id != id {
+            return Err(HubError::InvalidManifest {
+                id,
+                detail: format!("manifest id '{}' does not match target key", manifest.id),
+            });
+        }
+        if manifest.class != class {
+            return Err(HubError::InvalidManifest {
+                id,
+                detail: format!(
+                    "manifest class '{}' does not match delegated class '{}'",
+                    manifest.class.as_str(),
+                    class.as_str()
+                ),
+            });
+        }
+        if manifest.byte_size != digest.byte_size {
+            return Err(HubError::DigestMismatch {
+                context: format!("manifest byte_size for '{id}'"),
+            });
+        }
+        if manifest.license_spdx != digest.license_spdx {
+            return Err(HubError::InvalidManifest {
+                id,
+                detail: format!(
+                    "manifest license_spdx '{}' does not match target digest '{}'",
+                    manifest.license_spdx, digest.license_spdx
+                ),
+            });
+        }
         if revoked_manifests.contains(&manifest.sha256) {
             return Err(HubError::ManifestRevoked {
                 sha256: manifest.sha256,
@@ -1184,7 +1358,385 @@ pub fn build_signed_hub_snapshot_with_shards(
 
 #[cfg(test)]
 mod tests {
-    use super::is_valid_https_wasi_mirror_url;
+    use super::*;
+
+    fn hex_pub(sk: &SigningKey) -> String {
+        sk.verifying_key()
+            .to_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    fn base_fixture() -> (
+        TufRootMetadata,
+        SigningKey,
+        SigningKey,
+        TufRevocationMetadata,
+        HubManifest,
+    ) {
+        let root_sk = SigningKey::from_bytes(&[0x11; 32]);
+        let theme_sk = SigningKey::from_bytes(&[0x22; 32]);
+        let mut keys = BTreeMap::new();
+        keys.insert("root-1".to_owned(), hex_pub(&root_sk));
+        keys.insert("theme-1".to_owned(), hex_pub(&theme_sk));
+        let mut targets = BTreeMap::new();
+        targets.insert(
+            HubArtifactClass::Theme,
+            TufRoleDelegation {
+                threshold: 1,
+                key_ids: vec!["theme-1".to_owned()],
+            },
+        );
+        let root_del = TufRoleDelegation {
+            threshold: 1,
+            key_ids: vec!["root-1".to_owned()],
+        };
+        let root = TufRootMetadata {
+            schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
+            version: 1,
+            expires_utc_secs: 2_000_000_000,
+            keys,
+            root: root_del.clone(),
+            timestamp: root_del.clone(),
+            snapshot: root_del.clone(),
+            revocation: root_del,
+            targets,
+        };
+        let rev = TufRevocationMetadata {
+            epoch: 1,
+            expires_utc_secs: 2_000_000_000,
+            revoked_key_ids: vec![],
+            revoked_manifest_sha256s: vec![],
+        };
+        let manifest = HubManifest {
+            schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
+            id: "themes/sharbh".to_owned(),
+            class: HubArtifactClass::Theme,
+            version: "1.0.0".to_owned(),
+            license_spdx: "Apache-2.0".to_owned(),
+            sha256: sha256_hex_lower(b"theme-data"),
+            byte_size: 256,
+            chunk_size: 0,
+            chunk_sha256s: vec![],
+            mirrors: vec![MirrorLocator {
+                url: "https://hub.sharbh.dev/objects/themes/sharbh.toml".to_owned(),
+                commit_oid: None,
+                provider: "r2".to_owned(),
+            }],
+            canonical_chat_template: None,
+            is_blind_holdout: false,
+            wasi_capability_proof: None,
+        };
+        (root, root_sk, theme_sk, rev, manifest)
+    }
+
+    fn sign_snapshot(
+        root: &TufRootMetadata,
+        root_sk: &SigningKey,
+        theme_sk: &SigningKey,
+        rev: &TufRevocationMetadata,
+        manifests: &[HubManifest],
+    ) -> StaticHubSnapshot {
+        let mut tkeys = BTreeMap::new();
+        tkeys.insert(HubArtifactClass::Theme, vec![("theme-1", theme_sk)]);
+        let mut tvers = BTreeMap::new();
+        tvers.insert(HubArtifactClass::Theme, 1);
+        build_signed_hub_snapshot(
+            root,
+            rev,
+            manifests,
+            &HubSnapshotVersions {
+                generated_utc_secs: 1_800_000_000,
+                expires_utc_secs: 2_000_000_000,
+                timestamp_version: 1,
+                snapshot_version: 1,
+                targets_versions: tvers,
+            },
+            &HubSnapshotSigningKeys {
+                root: vec![("root-1", root_sk)],
+                timestamp: vec![("root-1", root_sk)],
+                snapshot: vec![("root-1", root_sk)],
+                revocation: vec![("root-1", root_sk)],
+                targets: tkeys,
+            },
+        )
+        .unwrap_or_else(|e| panic!("build snapshot: {e}"))
+    }
+
+    #[test]
+    fn rejects_expired_targets_mismatched_versions_bytes_and_cross_role_epochs() {
+        let (root, root_sk, theme_sk, rev, manifest) = base_fixture();
+        let manifests = std::slice::from_ref(&manifest);
+        let snap = sign_snapshot(&root, &root_sk, &theme_sk, &rev, manifests);
+
+        // 1. Unsupported snapshot schema_version rejected.
+        let mut bad_schema = snap.clone();
+        bad_schema.schema_version = HUB_SNAPSHOT_SCHEMA_VERSION + 1;
+        let bytes = serde_json::to_vec(&bad_schema).unwrap_or_default();
+        assert!(matches!(
+            verify_static_hub_snapshot(
+                &bytes,
+                &root,
+                &TufClientState::default(),
+                1_800_000_001,
+                HubVerifyOptions::default(),
+            ),
+            Err(HubError::InvalidMetadata { .. })
+        ));
+
+        // 2. Expired targets metadata rejected even when root/timestamp/snapshot are fresh.
+        let m_bytes = serde_json::to_vec(&manifest).unwrap_or_default();
+        let mut target_map = BTreeMap::new();
+        target_map.insert(
+            manifest.id.clone(),
+            HubTargetDigest {
+                sha256: sha256_hex_lower(&m_bytes),
+                byte_size: manifest.byte_size,
+                license_spdx: manifest.license_spdx.clone(),
+            },
+        );
+        let expired_targets = TufTargetsMetadata {
+            class: HubArtifactClass::Theme,
+            version: 1,
+            expires_utc_secs: 1_800_000_000,
+            manifests: target_map.clone(),
+        };
+        let t_bytes = serde_json::to_vec(&expired_targets).unwrap_or_default();
+        let mut targets_versions = BTreeMap::new();
+        targets_versions.insert(
+            HubArtifactClass::Theme,
+            TufTargetFileMeta {
+                version: 1,
+                sha256: sha256_hex_lower(&t_bytes),
+                bytes: t_bytes.len() as u64,
+            },
+        );
+        let rev_bytes = serde_json::to_vec(&rev).unwrap_or_default();
+        let snap_meta = TufSnapshotMetadata {
+            version: 1,
+            expires_utc_secs: 2_000_000_000,
+            targets_versions,
+            revocation_epoch: rev.epoch,
+            revocation_sha256: sha256_hex_lower(&rev_bytes),
+            display_shards: vec![],
+        };
+        let snap_meta_bytes = serde_json::to_vec(&snap_meta).unwrap_or_default();
+        let ts_meta = TufTimestampMetadata {
+            version: 1,
+            expires_utc_secs: 2_000_000_000,
+            snapshot_version: 1,
+            snapshot_sha256: sha256_hex_lower(&snap_meta_bytes),
+            revocation_epoch: rev.epoch,
+        };
+        let ts_bytes = serde_json::to_vec(&ts_meta).unwrap_or_default();
+        let mut expired_snap = snap.clone();
+        expired_snap.targets_envelopes.insert(
+            HubArtifactClass::Theme,
+            sign_dsse_envelope(
+                HUB_DSSE_TARGETS_PAYLOAD_TYPE,
+                &t_bytes,
+                &[("theme-1", &theme_sk)],
+            )
+            .unwrap_or_else(|e| panic!("sign targets: {e}")),
+        );
+        expired_snap.snapshot_envelope = sign_dsse_envelope(
+            HUB_DSSE_SNAPSHOT_PAYLOAD_TYPE,
+            &snap_meta_bytes,
+            &[("root-1", &root_sk)],
+        )
+        .unwrap_or_else(|e| panic!("sign snap: {e}"));
+        expired_snap.timestamp_envelope = sign_dsse_envelope(
+            HUB_DSSE_TIMESTAMP_PAYLOAD_TYPE,
+            &ts_bytes,
+            &[("root-1", &root_sk)],
+        )
+        .unwrap_or_else(|e| panic!("sign ts: {e}"));
+        let expired_json = serde_json::to_vec(&expired_snap).unwrap_or_default();
+        assert!(matches!(
+            verify_static_hub_snapshot(
+                &expired_json,
+                &root,
+                &TufClientState::default(),
+                1_800_000_001,
+                HubVerifyOptions::default(),
+            ),
+            Err(HubError::MetadataExpired { role, .. }) if role == "theme"
+        ));
+
+        // 3. Mismatched timestamp.snapshot_version vs snapshot.version rejected.
+        let orig_snap_bytes =
+            crate::dsse::decode_base64_bounded(&snap.snapshot_envelope.payload, 1024 * 1024)
+                .unwrap_or_else(|e| panic!("decode orig snap: {e}"));
+        let bad_ts_meta = TufTimestampMetadata {
+            version: 1,
+            expires_utc_secs: 2_000_000_000,
+            snapshot_version: 99,
+            snapshot_sha256: sha256_hex_lower(&orig_snap_bytes),
+            revocation_epoch: rev.epoch,
+        };
+        let bad_ts_bytes = serde_json::to_vec(&bad_ts_meta).unwrap_or_default();
+        let mut bad_ts_snap = snap.clone();
+        bad_ts_snap.timestamp_envelope = sign_dsse_envelope(
+            HUB_DSSE_TIMESTAMP_PAYLOAD_TYPE,
+            &bad_ts_bytes,
+            &[("root-1", &root_sk)],
+        )
+        .unwrap_or_else(|e| panic!("sign bad ts: {e}"));
+        let bad_ts_json = serde_json::to_vec(&bad_ts_snap).unwrap_or_default();
+        assert!(matches!(
+            verify_static_hub_snapshot(
+                &bad_ts_json,
+                &root,
+                &TufClientState::default(),
+                1_800_000_001,
+                HubVerifyOptions::default(),
+            ),
+            Err(HubError::InvalidMetadata { .. })
+        ));
+
+        // 4. Mismatched manifest class inside Theme delegation rejected.
+        let mut forged_manifest = manifest.clone();
+        forged_manifest.class = HubArtifactClass::Skill;
+        let fm_bytes = serde_json::to_vec(&forged_manifest).unwrap_or_default();
+        let mut bad_target_map = BTreeMap::new();
+        bad_target_map.insert(
+            manifest.id.clone(),
+            HubTargetDigest {
+                sha256: sha256_hex_lower(&fm_bytes),
+                byte_size: forged_manifest.byte_size,
+                license_spdx: forged_manifest.license_spdx.clone(),
+            },
+        );
+        let bad_targets = TufTargetsMetadata {
+            class: HubArtifactClass::Theme,
+            version: 1,
+            expires_utc_secs: 2_000_000_000,
+            manifests: bad_target_map,
+        };
+        let bt_bytes = serde_json::to_vec(&bad_targets).unwrap_or_default();
+        let mut bt_versions = BTreeMap::new();
+        bt_versions.insert(
+            HubArtifactClass::Theme,
+            TufTargetFileMeta {
+                version: 1,
+                sha256: sha256_hex_lower(&bt_bytes),
+                bytes: bt_bytes.len() as u64,
+            },
+        );
+        let bt_snap_meta = TufSnapshotMetadata {
+            version: 1,
+            expires_utc_secs: 2_000_000_000,
+            targets_versions: bt_versions,
+            revocation_epoch: rev.epoch,
+            revocation_sha256: sha256_hex_lower(&rev_bytes),
+            display_shards: vec![],
+        };
+        let bt_snap_bytes = serde_json::to_vec(&bt_snap_meta).unwrap_or_default();
+        let bt_ts_meta = TufTimestampMetadata {
+            version: 1,
+            expires_utc_secs: 2_000_000_000,
+            snapshot_version: 1,
+            snapshot_sha256: sha256_hex_lower(&bt_snap_bytes),
+            revocation_epoch: rev.epoch,
+        };
+        let bt_ts_bytes = serde_json::to_vec(&bt_ts_meta).unwrap_or_default();
+        let mut class_sub_snap = snap;
+        class_sub_snap.targets_envelopes.insert(
+            HubArtifactClass::Theme,
+            sign_dsse_envelope(
+                HUB_DSSE_TARGETS_PAYLOAD_TYPE,
+                &bt_bytes,
+                &[("theme-1", &theme_sk)],
+            )
+            .unwrap_or_else(|e| panic!("sign bt: {e}")),
+        );
+        class_sub_snap.manifest_envelopes.insert(
+            manifest.id.clone(),
+            sign_dsse_envelope(
+                HUB_DSSE_MANIFEST_PAYLOAD_TYPE,
+                &fm_bytes,
+                &[("theme-1", &theme_sk)],
+            )
+            .unwrap_or_else(|e| panic!("sign fm: {e}")),
+        );
+        class_sub_snap.snapshot_envelope = sign_dsse_envelope(
+            HUB_DSSE_SNAPSHOT_PAYLOAD_TYPE,
+            &bt_snap_bytes,
+            &[("root-1", &root_sk)],
+        )
+        .unwrap_or_else(|e| panic!("sign snap: {e}"));
+        class_sub_snap.timestamp_envelope = sign_dsse_envelope(
+            HUB_DSSE_TIMESTAMP_PAYLOAD_TYPE,
+            &bt_ts_bytes,
+            &[("root-1", &root_sk)],
+        )
+        .unwrap_or_else(|e| panic!("sign ts: {e}"));
+        let class_sub_json = serde_json::to_vec(&class_sub_snap).unwrap_or_default();
+        assert!(matches!(
+            verify_static_hub_snapshot(
+                &class_sub_json,
+                &root,
+                &TufClientState::default(),
+                1_800_000_001,
+                HubVerifyOptions::default(),
+            ),
+            Err(HubError::InvalidManifest { .. })
+        ));
+    }
+
+    #[test]
+    fn root_rotation_requires_new_root_threshold_signature() {
+        let (pinned_root, old_root_sk, theme_sk, rev, manifest) = base_fixture();
+        let new_root_sk = SigningKey::from_bytes(&[0x33; 32]);
+        let mut new_root = pinned_root.clone();
+        new_root.version = 2;
+        new_root
+            .keys
+            .insert("root-2".to_owned(), hex_pub(&new_root_sk));
+        new_root.root = TufRoleDelegation {
+            threshold: 1,
+            key_ids: vec!["root-2".to_owned()],
+        };
+        let new_root_bytes = serde_json::to_vec(&new_root).unwrap_or_default();
+
+        // Signed ONLY by old root key (missing new root-2 self-signature) -> rejected.
+        let mut snap = sign_snapshot(&new_root, &old_root_sk, &theme_sk, &rev, &[manifest]);
+        snap.root_envelope = sign_dsse_envelope(
+            HUB_DSSE_ROOT_PAYLOAD_TYPE,
+            &new_root_bytes,
+            &[("root-1", &old_root_sk)],
+        )
+        .unwrap_or_else(|e| panic!("sign old only: {e}"));
+        let old_only_json = serde_json::to_vec(&snap).unwrap_or_default();
+        assert!(matches!(
+            verify_static_hub_snapshot(
+                &old_only_json,
+                &pinned_root,
+                &TufClientState::default(),
+                1_800_000_001,
+                HubVerifyOptions::default(),
+            ),
+            Err(HubError::Dsse(_))
+        ));
+
+        // Signed by BOTH old root-1 and new root-2 -> accepted.
+        snap.root_envelope = sign_dsse_envelope(
+            HUB_DSSE_ROOT_PAYLOAD_TYPE,
+            &new_root_bytes,
+            &[("root-1", &old_root_sk), ("root-2", &new_root_sk)],
+        )
+        .unwrap_or_else(|e| panic!("sign both: {e}"));
+        let both_json = serde_json::to_vec(&snap).unwrap_or_default();
+        let verified = verify_static_hub_snapshot(
+            &both_json,
+            &pinned_root,
+            &TufClientState::default(),
+            1_800_000_001,
+            HubVerifyOptions::default(),
+        );
+        assert!(verified.is_ok(), "rotated root signed by old+new must pass");
+    }
 
     #[test]
     fn wasi_mirror_url_rejects_empty_host_userinfo_backslash_bidi_traversal_and_bad_ports() {
