@@ -2516,6 +2516,46 @@ fn catalog_bar_renders_trinity_tap_switcher_across_hub_and_market() {
                     );
                 }
             }
+
+            if mode == "market" {
+                assert!(
+                    html.contains(&format!("srx hub search --brand {brand} --class")),
+                    "{brand}/market missing brand-scoped shard table search command"
+                );
+                assert!(
+                    html.contains("srx hub sync --brand all --egress-tier internet_relay"),
+                    "{brand}/market missing --brand all FAQ entry"
+                );
+                let shard_html =
+                    std::fs::read_to_string(out_dir.join("wasi_plugin-p0").join("index.html"))
+                        .unwrap_or_else(|e| panic!("read {brand}/market shard html: {e}"));
+                assert!(
+                    shard_html.len() <= 122_880,
+                    "{brand}/market shard html exceeds 122,880 B: {}",
+                    shard_html.len()
+                );
+                assert!(
+                    shard_html.contains("aria-label=\"Trinity taps\""),
+                    "{brand}/market shard missing Trinity tap switcher"
+                );
+                assert!(
+                    shard_html.contains(&format!("srx hub search --brand {brand} --class")),
+                    "{brand}/market shard missing brand-scoped search command"
+                );
+                let p_dir = out_dir.join("p");
+                let first_pkg = std::fs::read_dir(&p_dir)
+                    .unwrap_or_else(|e| panic!("read {brand}/market p dir: {e}"))
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.path().join("index.html"))
+                    .find(|p| p.is_file())
+                    .unwrap_or_else(|| panic!("{brand}/market missing package detail page"));
+                let pkg_html = std::fs::read_to_string(&first_pkg)
+                    .unwrap_or_else(|e| panic!("read {brand}/market pkg html: {e}"));
+                assert!(
+                    pkg_html.contains(&format!("srx hub search --brand {brand} --query")),
+                    "{brand}/market detail missing brand-scoped search command"
+                );
+            }
         }
     }
 

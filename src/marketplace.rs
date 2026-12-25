@@ -506,7 +506,10 @@ fn render_package_detail_html(
             ),
             (
                 "tc-info",
-                &format!("$ srx hub search --snapshot snapshot.json --query {short_query}"),
+                &format!(
+                    "$ srx hub search --brand {} --query {short_query}",
+                    brand.slug()
+                ),
             ),
         ],
     );
@@ -825,11 +828,15 @@ fn render_shard_html(
         shard.total_pages,
         escape_html(tap_id),
     );
+    let tap_switcher = crate::ui::render_trinity_tap_switcher(brand, SiteMode::Market);
     let controls_html = format!(
-        "<div class=\"catalog-endpoints\">\
+        "<div class=\"catalog-controls-row\">\n\
+<div class=\"catalog-endpoints\">\
 <a class=\"endpoint-chip\" href=\"../\">All Marketplace</a>\
 <a class=\"endpoint-chip\" href=\"/shards/{shard_id_esc}.json\">shards/{shard_id_esc}.json</a>\
 <a class=\"endpoint-chip\" href=\"{}\">{} Hub</a>\
+</div>\n\
+{tap_switcher}\n\
 </div>",
         brand.hub_url(),
         brand.display_name(),
@@ -840,13 +847,14 @@ fn render_shard_html(
         &meta_html,
         &controls_html,
     );
+    let brand_slug = brand.slug();
     let body = format!(
         "<nav class=\"breadcrumb\" aria-label=\"Breadcrumb\">{breadcrumb_html}</nav>\n\
 {catalog_bar}\
 {pager_top}{items}{pager_bottom}\
 <section class=\"ops-section\" id=\"verify\">\
 <div class=\"ops-inline\">\
-<pre class=\"card-cmd\"><code>srx hub search --snapshot snapshot.json --root root.json --class {facet_esc} --query term</code></pre>\
+<pre class=\"card-cmd\"><code>srx hub search --brand {brand_slug} --class {facet_esc} --query term</code></pre>\
 <a class=\"endpoint-chip\" href=\"../#faq\">Verification FAQ</a>\
 </div>\
 </section>",
@@ -1068,7 +1076,8 @@ fn render_marketplace_index_html(
             ));
         }
         facet_cards.push_str(&format!(
-            "<tr><td><a href=\"{target_esc}/\"><strong>{label_esc}</strong></a></td><td>{pages}</td><td>{visible}</td><td>{total}</td><td><code>srx hub search --class {facet_esc} --query term</code></td></tr>\n"
+            "<tr><td><a href=\"{target_esc}/\"><strong>{label_esc}</strong></a></td><td>{pages}</td><td>{visible}</td><td>{total}</td><td><code>srx hub search --brand {} --class {facet_esc} --query term</code></td></tr>\n",
+            brand.slug()
         ));
     }
 
@@ -1143,6 +1152,11 @@ fn render_marketplace_index_html(
                 NxAccordionItem {
                     question: "Can I pin a custom private TUF root?",
                     answer: "Yes. Pass --root root.json on srx hub verify, srx hub sync, srx hub search, or srx plugin add to bind a private tap.",
+                    open: false,
+                },
+                NxAccordionItem {
+                    question: "How do I sync all three Trinity catalogs at once?",
+                    answer: "Run srx hub sync --brand all --egress-tier internet_relay to verify and cache Sharbh, Shulni, and Prangri snapshots under one state directory.",
                     open: false,
                 },
                 NxAccordionItem {
