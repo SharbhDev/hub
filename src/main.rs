@@ -171,146 +171,146 @@ fn print_help() {
     );
 }
 
+fn validate_cli_value(flag: &str, raw: &str) -> Result<(), String> {
+    if raw.is_empty() {
+        return Err(format!("{flag} value must not be empty"));
+    }
+    if raw.chars().any(char::is_control) {
+        return Err(format!("{flag} value must not contain control characters"));
+    }
+    Ok(())
+}
+
+fn take_flag_value<I: Iterator<Item = String>>(args: &mut I, flag: &str) -> Result<String, String> {
+    let Some(raw) = args.next() else {
+        return Err(format!("{flag} requires a value"));
+    };
+    validate_cli_value(flag, &raw)?;
+    Ok(raw)
+}
+
+fn set_flag_once<T>(slot: &mut Option<T>, flag: &str, value: T) -> Result<(), String> {
+    if slot.is_some() {
+        return Err(format!("duplicate {flag} flag"));
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
+fn is_safe_shard_id(shard_id: &str) -> bool {
+    !shard_id.is_empty()
+        && !shard_id.starts_with('.')
+        && !shard_id.contains("..")
+        && !shard_id.contains(['/', '\\', '\0'])
+        && !shard_id
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+}
+
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
+    match run_cli(std::env::args().skip(1)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_cli<I: IntoIterator<Item = String>>(iter: I) -> Result<(), String> {
+    let mut args = iter.into_iter();
     let Some(cmd) = args.next() else {
         print_help();
-        return ExitCode::SUCCESS;
+        return Ok(());
     };
     match cmd.as_str() {
         "--help" | "-h" => {
+            if let Some(extra) = args.next() {
+                return Err(format!("unexpected argument '{extra}' after {cmd}"));
+            }
             print_help();
-            ExitCode::SUCCESS
+            Ok(())
         }
         "verify" => {
             let mut snapshot: Option<PathBuf> = None;
             let mut root: Option<PathBuf> = None;
             let mut shards_dir: Option<PathBuf> = None;
             let mut allow_wasi_plugins = false;
-            let mut now_utc: i64 = 1_800_000_000;
+            let mut now_utc: Option<i64> = None;
             while let Some(arg) = args.next() {
                 match arg.as_str() {
-                    "--snapshot" => snapshot = args.next().map(PathBuf::from),
-                    "--root" => root = args.next().map(PathBuf::from),
-                    "--shards-dir" => shards_dir = args.next().map(PathBuf::from),
+                    "--snapshot" => {
+                        let raw = take_flag_value(&mut args, "--snapshot")?;
+                        set_flag_once(&mut snapshot, "--snapshot", PathBuf::from(raw))?;
+                    }
+                    "--root" => {
+                        let raw = take_flag_value(&mut args, "--root")?;
+                        set_flag_once(&mut root, "--root", PathBuf::from(raw))?;
+                    }
+                    "--shards-dir" => {
+                        let raw = take_flag_value(&mut args, "--shards-dir")?;
+                        set_flag_once(&mut shards_dir, "--shards-dir", PathBuf::from(raw))?;
+                    }
                     "--allow-wasi-plugins" => allow_wasi_plugins = true,
                     "--now-utc" => {
-                        if let Some(raw) = args.next()
-                            && let Ok(parsed) = raw.parse::<i64>()
-                        {
-                            now_utc = parsed;
-                        }
+                        let raw = take_flag_value(&mut args, "--now-utc")?;
+                        let parsed = raw
+                            .parse::<i64>()
+                            .map_err(|_| format!("invalid --now-utc value '{raw}'"))?;
+                        set_flag_once(&mut now_utc, "--now-utc", parsed)?;
                     }
-                    other => {
-                        eprintln!("error: unknown flag '{other}'");
-                        return ExitCode::FAILURE;
-                    }
+                    other => return Err(format!("unknown flag '{other}'")),
                 }
             }
+            let now_utc = now_utc.unwrap_or(1_800_000_000);
             let (Some(snap_path), Some(root_path)) = (snapshot, root) else {
-                eprintln!("error: --snapshot and --root are required");
-                return ExitCode::FAILURE;
+                return Err("--snapshot and --root are required".to_owned());
             };
-            let snap_bytes = match read_regular_file_capped_nofollow(
-                &snap_path,
-                HUB_MAX_SNAPSHOT_BYTES,
-                "snapshot",
-            ) {
-                Ok(b) => b,
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            let root_bytes = match read_regular_file_capped_nofollow(
-                &root_path,
-                HUB_MAX_ROOT_METADATA_BYTES,
-                "root",
-            ) {
-                Ok(b) => b,
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            let root_meta: TufRootMetadata = match serde_json::from_slice(&root_bytes) {
-                Ok(r) => r,
-                Err(e) => {
-                    eprintln!("error: parse root JSON: {e}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            match verify_static_hub_snapshot(
+            let snap_bytes =
+                read_regular_file_capped_nofollow(&snap_path, HUB_MAX_SNAPSHOT_BYTES, "snapshot")?;
+            let root_bytes =
+                read_regular_file_capped_nofollow(&root_path, HUB_MAX_ROOT_METADATA_BYTES, "root")?;
+            let root_meta: TufRootMetadata =
+                serde_json::from_slice(&root_bytes).map_err(|e| format!("parse root JSON: {e}"))?;
+            let v = verify_static_hub_snapshot(
                 &snap_bytes,
                 &root_meta,
                 &TufClientState::default(),
                 now_utc,
                 HubVerifyOptions { allow_wasi_plugins },
-            ) {
-                Ok(v) => {
-                    let mut verified_shards = 0usize;
-                    if let Some(dir) = shards_dir.as_deref() {
-                        match fs::symlink_metadata(dir) {
-                            Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {}
-                            Ok(_) => {
-                                eprintln!("error: --shards-dir must be a real directory");
-                                return ExitCode::FAILURE;
-                            }
-                            Err(e) => {
-                                eprintln!("error: stat shards dir: {e}");
-                                return ExitCode::FAILURE;
-                            }
-                        }
-                        for digest in &v.snapshot.display_shards {
-                            if digest.shard_id.is_empty()
-                                || digest.shard_id.starts_with('.')
-                                || digest.shard_id.contains("..")
-                                || digest.shard_id.contains(['/', '\\', '\0'])
-                            {
-                                eprintln!("error: unsafe shard_id '{}'", digest.shard_id);
-                                return ExitCode::FAILURE;
-                            }
-                            let shard_path = dir.join(format!("{}.json", digest.shard_id));
-                            let bytes = match read_regular_file_capped_nofollow(
-                                &shard_path,
-                                HUB_MAX_DISPLAY_SHARD_GZIP_BYTES,
-                                "shard",
-                            ) {
-                                Ok(b) => b,
-                                Err(e) => {
-                                    eprintln!("error: {e}");
-                                    return ExitCode::FAILURE;
-                                }
-                            };
-                            let shard: HubDisplayShard = match serde_json::from_slice(&bytes) {
-                                Ok(s) => s,
-                                Err(e) => {
-                                    eprintln!("error: parse shard {}: {e}", shard_path.display());
-                                    return ExitCode::FAILURE;
-                                }
-                            };
-                            if let Err(e) =
-                                validate_display_shard(&shard, Some(digest), Some(&bytes))
-                            {
-                                eprintln!("error: verify shard '{}': {e}", digest.shard_id);
-                                return ExitCode::FAILURE;
-                            }
-                            verified_shards += 1;
-                        }
-                    }
-                    println!(
-                        "hub snapshot verified: root=v{} snapshot=v{} manifests={} shards={verified_shards}",
-                        v.root.version,
-                        v.snapshot.version,
-                        v.manifests.len()
-                    );
-                    ExitCode::SUCCESS
+            )
+            .map_err(|e| e.to_string())?;
+            let mut verified_shards = 0usize;
+            if let Some(dir) = shards_dir.as_deref() {
+                match fs::symlink_metadata(dir) {
+                    Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {}
+                    Ok(_) => return Err("--shards-dir must be a real directory".to_owned()),
+                    Err(e) => return Err(format!("stat shards dir: {e}")),
                 }
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    ExitCode::FAILURE
+                for digest in &v.snapshot.display_shards {
+                    if !is_safe_shard_id(&digest.shard_id) {
+                        return Err(format!("unsafe shard_id '{}'", digest.shard_id));
+                    }
+                    let shard_path = dir.join(format!("{}.json", digest.shard_id));
+                    let bytes = read_regular_file_capped_nofollow(
+                        &shard_path,
+                        HUB_MAX_DISPLAY_SHARD_GZIP_BYTES,
+                        "shard",
+                    )?;
+                    let shard: HubDisplayShard = serde_json::from_slice(&bytes)
+                        .map_err(|e| format!("parse shard {}: {e}", shard_path.display()))?;
+                    validate_display_shard(&shard, Some(digest), Some(&bytes))
+                        .map_err(|e| format!("verify shard '{}': {e}", digest.shard_id))?;
+                    verified_shards += 1;
                 }
             }
+            println!(
+                "hub snapshot verified: root=v{} snapshot=v{} manifests={} shards={verified_shards}",
+                v.root.version,
+                v.snapshot.version,
+                v.manifests.len()
+            );
+            Ok(())
         }
         "publish" => {
             let mut catalog: Option<PathBuf> = None;
@@ -318,64 +318,62 @@ fn main() -> ExitCode {
             let mut artifacts_dir: Option<PathBuf> = None;
             let mut fonts_dir: Option<PathBuf> = None;
             let mut out_dir: Option<PathBuf> = None;
-            let mut brand = HubBrand::Sharbh;
-            let mut mode = SiteMode::Hub;
-            let mut now_utc: i64 = 1_800_000_000;
+            let mut brand: Option<HubBrand> = None;
+            let mut mode: Option<SiteMode> = None;
+            let mut now_utc: Option<i64> = None;
             while let Some(arg) = args.next() {
                 match arg.as_str() {
-                    "--catalog" => catalog = args.next().map(PathBuf::from),
-                    "--keys-dir" => keys_dir = args.next().map(PathBuf::from),
-                    "--artifacts-dir" => artifacts_dir = args.next().map(PathBuf::from),
-                    "--fonts-dir" => fonts_dir = args.next().map(PathBuf::from),
-                    "--out" => out_dir = args.next().map(PathBuf::from),
+                    "--catalog" => {
+                        let raw = take_flag_value(&mut args, "--catalog")?;
+                        set_flag_once(&mut catalog, "--catalog", PathBuf::from(raw))?;
+                    }
+                    "--keys-dir" => {
+                        let raw = take_flag_value(&mut args, "--keys-dir")?;
+                        set_flag_once(&mut keys_dir, "--keys-dir", PathBuf::from(raw))?;
+                    }
+                    "--artifacts-dir" => {
+                        let raw = take_flag_value(&mut args, "--artifacts-dir")?;
+                        set_flag_once(&mut artifacts_dir, "--artifacts-dir", PathBuf::from(raw))?;
+                    }
+                    "--fonts-dir" => {
+                        let raw = take_flag_value(&mut args, "--fonts-dir")?;
+                        set_flag_once(&mut fonts_dir, "--fonts-dir", PathBuf::from(raw))?;
+                    }
+                    "--out" => {
+                        let raw = take_flag_value(&mut args, "--out")?;
+                        set_flag_once(&mut out_dir, "--out", PathBuf::from(raw))?;
+                    }
                     "--brand" => {
-                        let Some(raw) = args.next() else {
-                            eprintln!("error: --brand requires sharbh, shulni, or prangri");
-                            return ExitCode::FAILURE;
-                        };
-                        match HubBrand::from_str_opt(&raw) {
-                            Some(b) => brand = b,
-                            None => {
-                                eprintln!(
-                                    "error: invalid --brand '{raw}' (expected sharbh, shulni, or prangri)"
-                                );
-                                return ExitCode::FAILURE;
-                            }
-                        }
+                        let raw = take_flag_value(&mut args, "--brand")?;
+                        let parsed = HubBrand::from_str_opt(&raw).ok_or_else(|| {
+                            format!("invalid --brand '{raw}' (expected sharbh, shulni, or prangri)")
+                        })?;
+                        set_flag_once(&mut brand, "--brand", parsed)?;
                     }
                     "--mode" => {
-                        let Some(raw) = args.next() else {
-                            eprintln!("error: --mode requires hub, market, or app");
-                            return ExitCode::FAILURE;
-                        };
-                        match SiteMode::from_str_opt(&raw) {
-                            Some(m) => mode = m,
-                            None => {
-                                eprintln!(
-                                    "error: invalid --mode '{raw}' (expected hub, market, or app)"
-                                );
-                                return ExitCode::FAILURE;
-                            }
-                        }
+                        let raw = take_flag_value(&mut args, "--mode")?;
+                        let parsed = SiteMode::from_str_opt(&raw).ok_or_else(|| {
+                            format!("invalid --mode '{raw}' (expected hub, market, or app)")
+                        })?;
+                        set_flag_once(&mut mode, "--mode", parsed)?;
                     }
                     "--now-utc" => {
-                        if let Some(raw) = args.next()
-                            && let Ok(parsed) = raw.parse::<i64>()
-                        {
-                            now_utc = parsed;
-                        }
+                        let raw = take_flag_value(&mut args, "--now-utc")?;
+                        let parsed = raw
+                            .parse::<i64>()
+                            .map_err(|_| format!("invalid --now-utc value '{raw}'"))?;
+                        set_flag_once(&mut now_utc, "--now-utc", parsed)?;
                     }
-                    other => {
-                        eprintln!("error: unknown flag '{other}'");
-                        return ExitCode::FAILURE;
-                    }
+                    other => return Err(format!("unknown flag '{other}'")),
                 }
             }
+            let brand = brand.unwrap_or(HubBrand::Sharbh);
+            let mode = mode.unwrap_or(SiteMode::Hub);
+            let now_utc = now_utc.unwrap_or(1_800_000_000);
             let (Some(cat_path), Some(kdir), Some(out)) = (catalog, keys_dir, out_dir) else {
-                eprintln!("error: --catalog, --keys-dir, and --out are required");
-                return ExitCode::FAILURE;
+                return Err("--catalog, --keys-dir, and --out are required".to_owned());
             };
-            match publish_catalog_from_files_with_fonts(
+            let bytes = publish_catalog_from_files_with_fonts(
                 &cat_path,
                 &kdir,
                 artifacts_dir.as_deref(),
@@ -384,69 +382,62 @@ fn main() -> ExitCode {
                 now_utc,
                 brand,
                 mode,
-            ) {
-                Ok(bytes) => {
-                    println!(
-                        "published signed {} {:?} to {} ({bytes} bytes)",
-                        brand.slug(),
-                        mode,
-                        out.display()
-                    );
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    ExitCode::FAILURE
-                }
-            }
+            )
+            .map_err(|e| e.to_string())?;
+            println!(
+                "published signed {} {:?} to {} ({bytes} bytes)",
+                brand.slug(),
+                mode,
+                out.display()
+            );
+            Ok(())
         }
         "presign" => {
             let mut host: Option<String> = None;
             let mut path: Option<String> = None;
-            let mut region = "auto".to_owned();
+            let mut region: Option<String> = None;
             let mut amz_date: Option<String> = None;
-            let mut expires_secs: u32 = 900;
+            let mut expires_secs: Option<u32> = None;
             while let Some(arg) = args.next() {
                 match arg.as_str() {
-                    "--host" => host = args.next(),
-                    "--path" => path = args.next(),
+                    "--host" => {
+                        let raw = take_flag_value(&mut args, "--host")?;
+                        set_flag_once(&mut host, "--host", raw)?;
+                    }
+                    "--path" => {
+                        let raw = take_flag_value(&mut args, "--path")?;
+                        set_flag_once(&mut path, "--path", raw)?;
+                    }
                     "--region" => {
-                        if let Some(r) = args.next() {
-                            region = r;
-                        }
+                        let raw = take_flag_value(&mut args, "--region")?;
+                        set_flag_once(&mut region, "--region", raw)?;
                     }
-                    "--amz-date" => amz_date = args.next(),
+                    "--amz-date" => {
+                        let raw = take_flag_value(&mut args, "--amz-date")?;
+                        set_flag_once(&mut amz_date, "--amz-date", raw)?;
+                    }
                     "--expires" => {
-                        if let Some(raw) = args.next() {
-                            match raw.parse::<u32>() {
-                                Ok(v) => expires_secs = v,
-                                Err(_) => {
-                                    eprintln!("error: invalid --expires value '{raw}'");
-                                    return ExitCode::FAILURE;
-                                }
-                            }
-                        }
+                        let raw = take_flag_value(&mut args, "--expires")?;
+                        let parsed = raw
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|&v| v > 0)
+                            .ok_or_else(|| format!("invalid --expires value '{raw}'"))?;
+                        set_flag_once(&mut expires_secs, "--expires", parsed)?;
                     }
-                    other => {
-                        eprintln!("error: unknown flag '{other}'");
-                        return ExitCode::FAILURE;
-                    }
+                    other => return Err(format!("unknown flag '{other}'")),
                 }
             }
+            let region = region.unwrap_or_else(|| "auto".to_owned());
+            let expires_secs = expires_secs.unwrap_or(900);
             let (Some(h), Some(p), Some(d)) = (host, path, amz_date) else {
-                eprintln!("error: --host, --path, and --amz-date are required");
-                return ExitCode::FAILURE;
+                return Err("--host, --path, and --amz-date are required".to_owned());
             };
-            match presign_from_env(&h, &p, &region, &d, expires_secs, |k| std::env::var(k).ok()) {
-                Ok(url) => {
-                    println!("{url}");
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    ExitCode::FAILURE
-                }
-            }
+            let url =
+                presign_from_env(&h, &p, &region, &d, expires_secs, |k| std::env::var(k).ok())
+                    .map_err(|e| e.to_string())?;
+            println!("{url}");
+            Ok(())
         }
         "keygen" => {
             let mut keys_dir: Option<PathBuf> = None;
@@ -454,32 +445,28 @@ fn main() -> ExitCode {
             let mut force = false;
             while let Some(arg) = args.next() {
                 match arg.as_str() {
-                    "--keys-dir" => keys_dir = args.next().map(PathBuf::from),
-                    "--key-id" => key_id = args.next(),
-                    "--force" => force = true,
-                    other => {
-                        eprintln!("error: unknown flag '{other}'");
-                        return ExitCode::FAILURE;
+                    "--keys-dir" => {
+                        let raw = take_flag_value(&mut args, "--keys-dir")?;
+                        set_flag_once(&mut keys_dir, "--keys-dir", PathBuf::from(raw))?;
                     }
+                    "--key-id" => {
+                        let raw = take_flag_value(&mut args, "--key-id")?;
+                        set_flag_once(&mut key_id, "--key-id", raw)?;
+                    }
+                    "--force" => force = true,
+                    other => return Err(format!("unknown flag '{other}'")),
                 }
             }
             let (Some(kdir), Some(kid)) = (keys_dir, key_id) else {
-                eprintln!("error: --keys-dir and --key-id are required");
-                return ExitCode::FAILURE;
+                return Err("--keys-dir and --key-id are required".to_owned());
             };
-            match generate_signing_key_file(&kdir, &kid, force) {
-                Ok((path, pubkey)) => {
-                    println!(
-                        "generated hub signing key {kid} at {} pubkey={pubkey}",
-                        path.display()
-                    );
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    ExitCode::FAILURE
-                }
-            }
+            let (path, pubkey) =
+                generate_signing_key_file(&kdir, &kid, force).map_err(|e| e.to_string())?;
+            println!(
+                "generated hub signing key {kid} at {} pubkey={pubkey}",
+                path.display()
+            );
+            Ok(())
         }
         "pack-keys" => {
             let mut keys_dir: Option<PathBuf> = None;
@@ -489,56 +476,40 @@ fn main() -> ExitCode {
             while let Some(arg) = args.next() {
                 match arg.as_str() {
                     "--keys-dir" => {
-                        let Some(raw) = args.next() else {
-                            eprintln!("error: --keys-dir requires a directory");
-                            return ExitCode::FAILURE;
-                        };
-                        keys_dir = Some(PathBuf::from(raw));
+                        let raw = take_flag_value(&mut args, "--keys-dir")?;
+                        set_flag_once(&mut keys_dir, "--keys-dir", PathBuf::from(raw))?;
                     }
                     "--out" => {
-                        let Some(raw) = args.next() else {
-                            eprintln!("error: --out requires a file path");
-                            return ExitCode::FAILURE;
-                        };
-                        out_path = Some(PathBuf::from(raw));
+                        let raw = take_flag_value(&mut args, "--out")?;
+                        set_flag_once(&mut out_path, "--out", PathBuf::from(raw))?;
                     }
                     "--key-id" => {
-                        let Some(raw) = args.next() else {
-                            eprintln!("error: --key-id requires a value");
-                            return ExitCode::FAILURE;
-                        };
+                        let raw = take_flag_value(&mut args, "--key-id")?;
+                        if key_ids.contains(&raw) {
+                            return Err(format!("duplicate --key-id '{raw}'"));
+                        }
                         key_ids.push(raw);
                     }
                     "--force" => force = true,
-                    other => {
-                        eprintln!("error: unknown flag '{other}'");
-                        return ExitCode::FAILURE;
-                    }
+                    other => return Err(format!("unknown flag '{other}'")),
                 }
             }
             let (Some(kdir), Some(out)) = (keys_dir, out_path) else {
-                eprintln!("error: --keys-dir and --out are required");
-                return ExitCode::FAILURE;
+                return Err("--keys-dir and --out are required".to_owned());
             };
-            match pack_signing_keys_json(&kdir, &key_ids, &out, force) {
-                Ok(pubkeys) => {
-                    let summary = pubkeys
-                        .iter()
-                        .map(|(k, pk)| format!("{k}={pk}"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    println!(
-                        "packed {} signing key(s) into {} (0600): {summary}",
-                        pubkeys.len(),
-                        out.display()
-                    );
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    ExitCode::FAILURE
-                }
-            }
+            let pubkeys =
+                pack_signing_keys_json(&kdir, &key_ids, &out, force).map_err(|e| e.to_string())?;
+            let summary = pubkeys
+                .iter()
+                .map(|(k, pk)| format!("{k}={pk}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!(
+                "packed {} signing key(s) into {} (0600): {summary}",
+                pubkeys.len(),
+                out.display()
+            );
+            Ok(())
         }
         "catalog-check" => {
             let mut catalog: Option<PathBuf> = None;
@@ -546,28 +517,18 @@ fn main() -> ExitCode {
             while let Some(arg) = args.next() {
                 match arg.as_str() {
                     "--catalog" => {
-                        let Some(raw) = args.next() else {
-                            eprintln!("error: --catalog requires a file path");
-                            return ExitCode::FAILURE;
-                        };
-                        catalog = Some(PathBuf::from(raw));
+                        let raw = take_flag_value(&mut args, "--catalog")?;
+                        set_flag_once(&mut catalog, "--catalog", PathBuf::from(raw))?;
                     }
                     "--artifacts-dir" => {
-                        let Some(raw) = args.next() else {
-                            eprintln!("error: --artifacts-dir requires a directory path");
-                            return ExitCode::FAILURE;
-                        };
-                        artifacts_dir = Some(PathBuf::from(raw));
+                        let raw = take_flag_value(&mut args, "--artifacts-dir")?;
+                        set_flag_once(&mut artifacts_dir, "--artifacts-dir", PathBuf::from(raw))?;
                     }
-                    other => {
-                        eprintln!("error: unknown flag '{other}'");
-                        return ExitCode::FAILURE;
-                    }
+                    other => return Err(format!("unknown flag '{other}'")),
                 }
             }
             let Some(cat_path) = catalog else {
-                eprintln!("error: --catalog is required");
-                return ExitCode::FAILURE;
+                return Err("--catalog is required".to_owned());
             };
             let dir = artifacts_dir.unwrap_or_else(|| {
                 cat_path
@@ -576,129 +537,85 @@ fn main() -> ExitCode {
                     .map(PathBuf::from)
                     .unwrap_or_else(|| PathBuf::from("."))
             });
-            match verify_catalog_artifacts(&cat_path, &dir) {
-                Ok(report) => {
-                    let classes = report.classes.into_iter().collect::<Vec<_>>().join(",");
-                    println!(
-                        "catalog verified: tap={} manifests={} listings={} classes={classes}",
-                        report.tap_id, report.manifests_checked, report.listings_checked
-                    );
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    ExitCode::FAILURE
-                }
-            }
+            let report = verify_catalog_artifacts(&cat_path, &dir).map_err(|e| e.to_string())?;
+            let classes = report.classes.into_iter().collect::<Vec<_>>().join(",");
+            println!(
+                "catalog verified: tap={} manifests={} listings={} classes={classes}",
+                report.tap_id, report.manifests_checked, report.listings_checked
+            );
+            Ok(())
         }
         "webseed-hash" => {
             let mut file: Option<PathBuf> = None;
-            let mut piece_length: u32 = BEP52_BLOCK_BYTES;
+            let mut piece_length: Option<u32> = None;
             let mut url: Option<String> = None;
             while let Some(arg) = args.next() {
                 match arg.as_str() {
                     "--file" => {
-                        let Some(raw) = args.next() else {
-                            eprintln!("error: --file requires a path");
-                            return ExitCode::FAILURE;
-                        };
-                        file = Some(PathBuf::from(raw));
+                        let raw = take_flag_value(&mut args, "--file")?;
+                        set_flag_once(&mut file, "--file", PathBuf::from(raw))?;
                     }
                     "--piece-length" => {
-                        let Some(raw) = args.next() else {
-                            eprintln!("error: --piece-length requires an integer");
-                            return ExitCode::FAILURE;
-                        };
-                        match raw.parse::<u32>() {
-                            Ok(v) => piece_length = v,
-                            Err(_) => {
-                                eprintln!("error: invalid --piece-length value '{raw}'");
-                                return ExitCode::FAILURE;
-                            }
-                        }
+                        let raw = take_flag_value(&mut args, "--piece-length")?;
+                        let parsed = raw
+                            .parse::<u32>()
+                            .map_err(|_| format!("invalid --piece-length value '{raw}'"))?;
+                        set_flag_once(&mut piece_length, "--piece-length", parsed)?;
                     }
                     "--url" => {
-                        let Some(raw) = args.next() else {
-                            eprintln!("error: --url requires an https:// URL");
-                            return ExitCode::FAILURE;
-                        };
-                        url = Some(raw);
+                        let raw = take_flag_value(&mut args, "--url")?;
+                        set_flag_once(&mut url, "--url", raw)?;
                     }
-                    other => {
-                        eprintln!("error: unknown flag '{other}'");
-                        return ExitCode::FAILURE;
-                    }
+                    other => return Err(format!("unknown flag '{other}'")),
                 }
             }
+            let piece_length = piece_length.unwrap_or(BEP52_BLOCK_BYTES);
             let Some(file_path) = file else {
-                eprintln!("error: --file is required");
-                return ExitCode::FAILURE;
+                return Err("--file is required".to_owned());
             };
-            match hash_file_bep52(&file_path, piece_length, url.as_deref()) {
-                Ok(manifest) => match serde_json::to_string_pretty(&manifest) {
-                    Ok(json) => {
-                        println!("{json}");
-                        ExitCode::SUCCESS
-                    }
-                    Err(e) => {
-                        eprintln!("error: serialize manifest JSON: {e}");
-                        ExitCode::FAILURE
-                    }
-                },
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    ExitCode::FAILURE
-                }
-            }
+            let manifest = hash_file_bep52(&file_path, piece_length, url.as_deref())
+                .map_err(|e| e.to_string())?;
+            let json = serde_json::to_string_pretty(&manifest)
+                .map_err(|e| format!("serialize manifest JSON: {e}"))?;
+            println!("{json}");
+            Ok(())
         }
         "demo-publish" => {
             let mut out_dir: Option<PathBuf> = None;
             let mut fonts_dir: Option<PathBuf> = None;
-            let mut brand = HubBrand::Sharbh;
-            let mut mode = SiteMode::Hub;
+            let mut brand: Option<HubBrand> = None;
+            let mut mode: Option<SiteMode> = None;
             while let Some(arg) = args.next() {
                 match arg.as_str() {
-                    "--out" => out_dir = args.next().map(PathBuf::from),
-                    "--fonts-dir" => fonts_dir = args.next().map(PathBuf::from),
+                    "--out" => {
+                        let raw = take_flag_value(&mut args, "--out")?;
+                        set_flag_once(&mut out_dir, "--out", PathBuf::from(raw))?;
+                    }
+                    "--fonts-dir" => {
+                        let raw = take_flag_value(&mut args, "--fonts-dir")?;
+                        set_flag_once(&mut fonts_dir, "--fonts-dir", PathBuf::from(raw))?;
+                    }
                     "--brand" => {
-                        let Some(raw) = args.next() else {
-                            eprintln!("error: --brand requires sharbh, shulni, or prangri");
-                            return ExitCode::FAILURE;
-                        };
-                        match HubBrand::from_str_opt(&raw) {
-                            Some(b) => brand = b,
-                            None => {
-                                eprintln!(
-                                    "error: invalid --brand '{raw}' (expected sharbh, shulni, or prangri)"
-                                );
-                                return ExitCode::FAILURE;
-                            }
-                        }
+                        let raw = take_flag_value(&mut args, "--brand")?;
+                        let parsed = HubBrand::from_str_opt(&raw).ok_or_else(|| {
+                            format!("invalid --brand '{raw}' (expected sharbh, shulni, or prangri)")
+                        })?;
+                        set_flag_once(&mut brand, "--brand", parsed)?;
                     }
                     "--mode" => {
-                        let Some(raw) = args.next() else {
-                            eprintln!("error: --mode requires hub, market, or app");
-                            return ExitCode::FAILURE;
-                        };
-                        match SiteMode::from_str_opt(&raw) {
-                            Some(m) => mode = m,
-                            None => {
-                                eprintln!(
-                                    "error: invalid --mode '{raw}' (expected hub, market, or app)"
-                                );
-                                return ExitCode::FAILURE;
-                            }
-                        }
+                        let raw = take_flag_value(&mut args, "--mode")?;
+                        let parsed = SiteMode::from_str_opt(&raw).ok_or_else(|| {
+                            format!("invalid --mode '{raw}' (expected hub, market, or app)")
+                        })?;
+                        set_flag_once(&mut mode, "--mode", parsed)?;
                     }
-                    other => {
-                        eprintln!("error: unknown flag '{other}'");
-                        return ExitCode::FAILURE;
-                    }
+                    other => return Err(format!("unknown flag '{other}'")),
                 }
             }
+            let brand = brand.unwrap_or(HubBrand::Sharbh);
+            let mode = mode.unwrap_or(SiteMode::Hub);
             let Some(out) = out_dir else {
-                eprintln!("error: --out is required");
-                return ExitCode::FAILURE;
+                return Err("--out is required".to_owned());
             };
             let sk = SigningKey::from_bytes(&[0x55u8; 32]);
             let mut keys = BTreeMap::new();
@@ -788,22 +705,16 @@ fn main() -> ExitCode {
             let manifests = [manifest];
             let font_css = match fonts_dir.as_deref() {
                 Some(dir) => {
-                    if let Err(e) = fs::create_dir_all(&out) {
-                        eprintln!("error: mkdir {}: {e}", out.display());
-                        return ExitCode::FAILURE;
-                    }
-                    match hub::webfont::stage_webfonts(dir, &out) {
-                        Ok((_emitted, css)) => css,
-                        Err(e) => {
-                            eprintln!("error: stage webfonts: {e}");
-                            return ExitCode::FAILURE;
-                        }
-                    }
+                    fs::create_dir_all(&out)
+                        .map_err(|e| format!("mkdir {}: {e}", out.display()))?;
+                    let (_emitted, css) = hub::webfont::stage_webfonts(dir, &out)
+                        .map_err(|e| format!("stage webfonts: {e}"))?;
+                    css
                 }
                 None => String::new(),
             };
             let empty_previews = BTreeMap::new();
-            let marketplace = match build_marketplace_shards_with_previews_and_fonts(
+            let marketplace = build_marketplace_shards_with_previews_and_fonts(
                 tap_id,
                 &manifests,
                 &listings,
@@ -815,19 +726,14 @@ fn main() -> ExitCode {
                 mode,
                 &empty_previews,
                 &font_css,
-            ) {
-                Ok(mp) => mp,
-                Err(e) => {
-                    eprintln!("error: build marketplace shards: {e}");
-                    return ExitCode::FAILURE;
-                }
-            };
+            )
+            .map_err(|e| format!("build marketplace shards: {e}"))?;
             let shard_digests: Vec<HubDisplayShardDigest> = marketplace
                 .shards
                 .iter()
                 .map(|s| s.digest.clone())
                 .collect();
-            let snap = match build_signed_hub_snapshot_with_shards(
+            let snap = build_signed_hub_snapshot_with_shards(
                 &root,
                 &rev,
                 &manifests,
@@ -846,14 +752,9 @@ fn main() -> ExitCode {
                     revocation: vec![("demo-1", &sk)],
                     targets: tkeys,
                 },
-            ) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("error: build snapshot: {e}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            match emit_static_site_dir_with_fonts(
+            )
+            .map_err(|e| format!("build snapshot: {e}"))?;
+            let bytes = emit_static_site_dir_with_fonts(
                 &out,
                 &root,
                 &snap,
@@ -861,33 +762,171 @@ fn main() -> ExitCode {
                 brand,
                 mode,
                 &font_css,
-            ) {
-                Ok(bytes) => {
-                    println!(
-                        "published demo {} {:?} to {} ({bytes} bytes, {} shard(s))",
-                        brand.slug(),
-                        mode,
-                        out.display(),
-                        marketplace.shards.len()
-                    );
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    ExitCode::FAILURE
-                }
-            }
+            )
+            .map_err(|e| e.to_string())?;
+            println!(
+                "published demo {} {:?} to {} ({bytes} bytes, {} shard(s))",
+                brand.slug(),
+                mode,
+                out.display(),
+                marketplace.shards.len()
+            );
+            Ok(())
         }
-        other => {
-            eprintln!("error: unknown command '{other}'");
-            ExitCode::FAILURE
-        }
+        other => Err(format!("unknown command '{other}'")),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run_strs(args: &[&str]) -> Result<(), String> {
+        run_cli(args.iter().map(|s| (*s).to_owned()))
+    }
+
+    #[test]
+    fn cli_rejects_missing_invalid_or_duplicate_flags_and_help_trailing_args() {
+        assert!(run_strs(&["--help"]).is_ok());
+        assert!(run_strs(&["--help", "--extra"]).is_err());
+        assert!(run_strs(&["-h", "extra"]).is_err());
+
+        for bad in [
+            &["verify", "--snapshot", "a", "--root", "b", "--now-utc"][..],
+            &[
+                "verify",
+                "--snapshot",
+                "a",
+                "--root",
+                "b",
+                "--now-utc",
+                "abc",
+            ][..],
+            &["verify", "--snapshot", "a", "--root", "b", "--shards-dir"][..],
+            &[
+                "verify",
+                "--snapshot",
+                "a",
+                "--snapshot",
+                "b",
+                "--root",
+                "r",
+            ][..],
+            &["verify", "--snapshot", "", "--root", "r"][..],
+            &[
+                "publish",
+                "--catalog",
+                "c",
+                "--keys-dir",
+                "k",
+                "--out",
+                "o",
+                "--now-utc",
+                "bad",
+            ][..],
+            &[
+                "publish",
+                "--catalog",
+                "c",
+                "--keys-dir",
+                "k",
+                "--out",
+                "o",
+                "--fonts-dir",
+            ][..],
+            &[
+                "publish",
+                "--catalog",
+                "c",
+                "--keys-dir",
+                "k",
+                "--out",
+                "o",
+                "--brand",
+                "sharbh",
+                "--brand",
+                "shulni",
+            ][..],
+            &[
+                "presign",
+                "--host",
+                "h",
+                "--path",
+                "/b/k",
+                "--amz-date",
+                "20260101T000000Z",
+                "--expires",
+            ][..],
+            &[
+                "presign",
+                "--host",
+                "h",
+                "--path",
+                "/b/k",
+                "--amz-date",
+                "20260101T000000Z",
+                "--expires",
+                "0",
+            ][..],
+            &[
+                "presign",
+                "--host",
+                "h",
+                "--path",
+                "/b/k",
+                "--amz-date",
+                "20260101T000000Z",
+                "--region",
+            ][..],
+            &[
+                "keygen",
+                "--keys-dir",
+                "k",
+                "--key-id",
+                "a",
+                "--key-id",
+                "b",
+            ][..],
+            &[
+                "pack-keys",
+                "--keys-dir",
+                "k",
+                "--out",
+                "o",
+                "--key-id",
+                "a",
+                "--key-id",
+                "a",
+            ][..],
+            &["catalog-check", "--catalog", "c", "--catalog", "d"][..],
+            &[
+                "webseed-hash",
+                "--file",
+                "f",
+                "--piece-length",
+                "16384",
+                "--piece-length",
+                "32768",
+            ][..],
+            &["demo-publish", "--out", "o", "--fonts-dir"][..],
+            &["demo-publish", "--out", "o\n"][..],
+        ] {
+            assert!(
+                run_strs(bad).is_err(),
+                "expected CLI parser to reject {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn safe_shard_id_rejects_traversal_whitespace_and_controls() {
+        assert!(is_safe_shard_id("skills-0001"));
+        for bad in [
+            "", ".hidden", "../evil", "a/b", "a\\b", "a b", "a\nb", "a\0b",
+        ] {
+            assert!(!is_safe_shard_id(bad), "expected reject for {bad:?}");
+        }
+    }
 
     #[test]
     fn read_regular_file_capped_nofollow_enforces_cap_and_rejects_symlinks() {
