@@ -2408,3 +2408,61 @@ fn class_key_id(class: HubArtifactClass) -> &'static str {
         HubArtifactClass::WasiPlugin => "wasi-1",
     }
 }
+
+#[test]
+fn market_pins_brand_flagship_theme_first() {
+    use hub::marketplace::{HubBrand, SiteMode, build_marketplace_shards_for_site};
+    for (brand, flagship, other) in [
+        (HubBrand::Sharbh, "themes/sharbh", "themes/aranya"),
+        (HubBrand::Shulni, "themes/shulni", "themes/contrast"),
+        (HubBrand::Prangri, "themes/prangri", "themes/contrast"),
+    ] {
+        let manifests: Vec<HubManifest> = [other, flagship]
+            .into_iter()
+            .map(|id| HubManifest {
+                schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
+                id: id.to_owned(),
+                class: HubArtifactClass::Theme,
+                version: "0.0.1".to_owned(),
+                license_spdx: "Apache-2.0".to_owned(),
+                sha256: sha256_hex_lower(id.as_bytes()),
+                byte_size: 128,
+                chunk_size: 0,
+                chunk_sha256s: vec![],
+                mirrors: vec![MirrorLocator {
+                    url: format!("{}objects/{id}.toml", brand.hub_url()),
+                    commit_oid: None,
+                    provider: "r2".to_owned(),
+                }],
+                canonical_chat_template: None,
+                is_blind_holdout: false,
+                wasi_capability_proof: None,
+            })
+            .collect();
+        let mp = build_marketplace_shards_for_site(
+            brand.default_tap_id(),
+            &manifests,
+            &[],
+            &[],
+            1,
+            1,
+            1,
+            brand,
+            SiteMode::Market,
+        )
+        .unwrap_or_else(|e| panic!("build {} market: {e}", brand.slug()));
+        let flagship_pos = mp
+            .index_html
+            .find(&format!("<span class=\"card-id\">{flagship}</span>"))
+            .unwrap_or_else(|| panic!("missing flagship card {flagship}"));
+        let other_pos = mp
+            .index_html
+            .find(&format!("<span class=\"card-id\">{other}</span>"))
+            .unwrap_or_else(|| panic!("missing other card {other}"));
+        assert!(
+            flagship_pos < other_pos,
+            "{}: expected {flagship} before {other}",
+            brand.slug()
+        );
+    }
+}

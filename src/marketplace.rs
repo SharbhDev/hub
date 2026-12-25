@@ -915,6 +915,15 @@ fn render_marketplace_index_html(
         }
     }
 
+    let flagship_theme_id = format!("themes/{}", brand.slug());
+    if let Some(theme_rows) = rows_by_facet.get_mut("theme") {
+        theme_rows.sort_by(|(a, _), (b, _)| {
+            let ka = u8::from(a.id != flagship_theme_id);
+            let kb = u8::from(b.id != flagship_theme_id);
+            ka.cmp(&kb).then_with(|| a.id.cmp(&b.id))
+        });
+    }
+
     fn facet_sort_key(facet: &str) -> (u8, &str) {
         let rank = match facet {
             "theme" => 0,
