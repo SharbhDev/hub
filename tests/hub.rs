@@ -792,17 +792,43 @@ fn marketplace_paginates_105_rows_commits_digests_and_hides_tombstones() {
     assert!(p1.contains("../skill-p0/"));
     assert!(p0.contains("<details class=\"listing\" id=\"skills-pack-000\">"));
     assert!(mp.index_html.contains("class=\"filter-pill\""));
-    assert!(mp.index_html.contains("class=\"apple-hero\""));
-    assert!(mp.index_html.contains("class=\"telemetry-rail\""));
-    assert!(mp.index_html.contains("class=\"forge-beam\""));
+    assert!(mp.index_html.contains("class=\"catalog-bar\""));
+    assert!(!mp.index_html.contains("class=\"apple-hero\""));
+    assert!(!mp.index_html.contains("class=\"telemetry-rail\""));
+    assert!(!mp.index_html.contains("class=\"forge-beam\""));
     assert!(mp.index_html.contains("id=\"morph-popover\""));
-    assert!(mp.index_html.contains("class=\"nx-flow-wrap\""));
-    assert!(mp.index_html.contains("class=\"nx-stepper"));
-    assert!(mp.index_html.contains("class=\"nx-gauges\""));
-    assert!(mp.index_html.contains(">On<"));
-    assert!(!mp.index_html.contains(">Airgap<"));
-    assert!(!mp.index_html.contains(">Strict<"));
-    assert!(!mp.index_html.contains("href=\"#\""));
+    assert!(!mp.index_html.contains("class=\"nx-flow-wrap\""));
+    assert!(!mp.index_html.contains("class=\"nx-stepper"));
+    assert!(!mp.index_html.contains("class=\"nx-gauges\""));
+    assert!(!mp.index_html.contains("class=\"nx-island\""));
+    assert!(mp.index_html.contains("class=\"nx-accordion\""));
+    assert!(
+        mp.index_html
+            .contains("<a class=\"filter-pill\" href=\"skill-p0/\">")
+    );
+    let bar_pos = mp
+        .index_html
+        .find("class=\"catalog-bar\"")
+        .unwrap_or_else(|| panic!("missing catalog-bar"));
+    let card_pos = mp
+        .index_html
+        .find("class=\"pkg-card\"")
+        .unwrap_or_else(|| panic!("missing pkg-card"));
+    let verify_pos = mp
+        .index_html
+        .find("id=\"verify\"")
+        .unwrap_or_else(|| panic!("missing verify section"));
+    let faq_pos = mp
+        .index_html
+        .find("id=\"faq\"")
+        .unwrap_or_else(|| panic!("missing faq section"));
+    assert!(bar_pos < card_pos && card_pos < verify_pos && verify_pos < faq_pos);
+    assert!(p0.contains("class=\"catalog-bar\""));
+    assert!(!p0.contains("class=\"apple-hero\""));
+    assert!(!p0.contains("class=\"telemetry-rail\""));
+    assert!(p0.contains("aria-label=\"Pagination top\""));
+    assert!(p0.contains("aria-label=\"Pagination bottom\""));
+    assert!(!p0.contains("class=\"anchor\""));
     assert!(mp.index_html.contains("name=\"color-scheme\""));
     assert_eq!(mp.index_html.matches("class=\"pkg-card\"").count(), 24);
     assert_eq!(mp.packages.len(), 105);
@@ -1198,10 +1224,32 @@ fn cli_trinity_brands_and_market_root_layout_enforce_zero_js_invariants() {
         );
         assert!(index_html.contains("<header class=\"site-header\">"));
         assert!(index_html.contains("class=\"cvd-toggle\""));
-        assert!(index_html.contains("class=\"apple-hero\""));
-        assert!(index_html.contains("class=\"telemetry-rail\""));
+        if mode == "app" {
+            assert!(index_html.contains("class=\"apple-hero\""));
+            assert!(index_html.contains("class=\"telemetry-rail\""));
+        } else {
+            assert!(index_html.contains("class=\"catalog-bar\""));
+            assert!(!index_html.contains("class=\"apple-hero\""));
+            assert!(!index_html.contains("class=\"telemetry-rail\""));
+            let bar_pos = index_html
+                .find("class=\"catalog-bar\"")
+                .unwrap_or_else(|| panic!("{brand}/{mode} missing catalog-bar"));
+            let content_marker = if mode == "market" {
+                "class=\"pkg-card\""
+            } else {
+                "<tbody>"
+            };
+            let content_pos = index_html
+                .find(content_marker)
+                .unwrap_or_else(|| panic!("{brand}/{mode} missing {content_marker}"));
+            assert!(
+                bar_pos < content_pos,
+                "{brand}/{mode}: catalog-bar must precede catalog content"
+            );
+        }
         assert!(index_html.contains("href=\"/style-"));
         assert!(index_html.contains("<footer class=\"site-footer\">"));
+        assert!(!index_html.contains("<h4>"));
         let hashed_css_present = std::fs::read_dir(&out_dir)
             .unwrap_or_else(|e| panic!("readdir out_dir: {e}"))
             .filter_map(Result::ok)
@@ -1297,8 +1345,8 @@ fn cli_trinity_brands_and_market_root_layout_enforce_zero_js_invariants() {
             }
         } else if mode == "hub" {
             assert!(out_dir.join("marketplace").join("index.html").is_file());
-            assert!(index_html.contains("href=\"marketplace/\""));
-            assert!(index_html.contains("href=\"marketplace/p/"));
+            assert!(index_html.contains("href=\"/marketplace/\""));
+            assert!(index_html.contains("href=\"/marketplace/p/"));
             assert!(sitemap_xml.contains("/marketplace/p/"));
             assert!(
                 out_dir
@@ -2061,4 +2109,257 @@ fn hub_gates_reject_manifests_that_clients_reject() {
     }
 
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn catalog_first_slot_filter_parity_and_hub_envelope_metadata() {
+    let (mut root, root_sk, cedar_sk, theme_sk, wasi_sk) = fixture_root();
+    let skill_sk = SigningKey::from_bytes(&[11u8; 32]);
+    let eval_sk = SigningKey::from_bytes(&[12u8; 32]);
+    let weight_sk = SigningKey::from_bytes(&[13u8; 32]);
+    root.keys.insert("skill-1".to_owned(), key_hex(&skill_sk));
+    root.keys.insert("eval-1".to_owned(), key_hex(&eval_sk));
+    root.keys.insert("weight-1".to_owned(), key_hex(&weight_sk));
+    root.targets.insert(
+        HubArtifactClass::Skill,
+        TufRoleDelegation {
+            threshold: 1,
+            key_ids: vec!["skill-1".to_owned()],
+        },
+    );
+    root.targets.insert(
+        HubArtifactClass::EvalSmokeSuite,
+        TufRoleDelegation {
+            threshold: 1,
+            key_ids: vec!["eval-1".to_owned()],
+        },
+    );
+    root.targets.insert(
+        HubArtifactClass::ModelWeight,
+        TufRoleDelegation {
+            threshold: 1,
+            key_ids: vec!["weight-1".to_owned()],
+        },
+    );
+
+    let manifests = vec![
+        HubManifest {
+            schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
+            id: "themes/slot-demo".to_owned(),
+            class: HubArtifactClass::Theme,
+            version: "1.0.0".to_owned(),
+            license_spdx: "Apache-2.0".to_owned(),
+            sha256: sha256_hex_lower(b"t"),
+            byte_size: 100,
+            chunk_size: 0,
+            chunk_sha256s: vec![],
+            mirrors: vec![MirrorLocator {
+                url: "https://hub.sharbh.dev/objects/themes/slot-demo.toml".to_owned(),
+                commit_oid: None,
+                provider: "r2".to_owned(),
+            }],
+            canonical_chat_template: None,
+            is_blind_holdout: false,
+            wasi_capability_proof: None,
+        },
+        HubManifest {
+            schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
+            id: "skills/slot-demo".to_owned(),
+            class: HubArtifactClass::Skill,
+            version: "1.0.0".to_owned(),
+            license_spdx: "MIT".to_owned(),
+            sha256: sha256_hex_lower(b"s"),
+            byte_size: 200,
+            chunk_size: 0,
+            chunk_sha256s: vec![],
+            mirrors: vec![MirrorLocator {
+                url: "https://hub.sharbh.dev/objects/skills/slot-demo.md".to_owned(),
+                commit_oid: None,
+                provider: "r2".to_owned(),
+            }],
+            canonical_chat_template: None,
+            is_blind_holdout: false,
+            wasi_capability_proof: None,
+        },
+        HubManifest {
+            schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
+            id: "policies-cedar/slot-demo".to_owned(),
+            class: HubArtifactClass::CedarPolicyPack,
+            version: "1.0.0".to_owned(),
+            license_spdx: "Apache-2.0".to_owned(),
+            sha256: sha256_hex_lower(b"c"),
+            byte_size: 150,
+            chunk_size: 0,
+            chunk_sha256s: vec![],
+            mirrors: vec![MirrorLocator {
+                url: "https://hub.sharbh.dev/objects/policies-cedar/slot-demo.cedar".to_owned(),
+                commit_oid: None,
+                provider: "r2".to_owned(),
+            }],
+            canonical_chat_template: None,
+            is_blind_holdout: false,
+            wasi_capability_proof: None,
+        },
+        HubManifest {
+            schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
+            id: "evals-smoke/slot-demo".to_owned(),
+            class: HubArtifactClass::EvalSmokeSuite,
+            version: "1.0.0".to_owned(),
+            license_spdx: "Apache-2.0".to_owned(),
+            sha256: sha256_hex_lower(b"e"),
+            byte_size: 300,
+            chunk_size: 0,
+            chunk_sha256s: vec![],
+            mirrors: vec![MirrorLocator {
+                url: "https://hub.sharbh.dev/objects/evals-smoke/slot-demo.jsonl".to_owned(),
+                commit_oid: None,
+                provider: "r2".to_owned(),
+            }],
+            canonical_chat_template: None,
+            is_blind_holdout: false,
+            wasi_capability_proof: None,
+        },
+        HubManifest {
+            schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
+            id: "weights/slot-demo".to_owned(),
+            class: HubArtifactClass::ModelWeight,
+            version: "1.0.0".to_owned(),
+            license_spdx: "Apache-2.0".to_owned(),
+            sha256: sha256_hex_lower(b"m"),
+            byte_size: 400,
+            chunk_size: 0,
+            chunk_sha256s: vec![],
+            mirrors: vec![MirrorLocator {
+                url: "https://hub.sharbh.dev/objects/weights/slot-demo.gguf".to_owned(),
+                commit_oid: None,
+                provider: "r2".to_owned(),
+            }],
+            canonical_chat_template: None,
+            is_blind_holdout: false,
+            wasi_capability_proof: None,
+        },
+        HubManifest {
+            schema_version: HUB_SNAPSHOT_SCHEMA_VERSION,
+            id: "plugins-wasi/slot-demo".to_owned(),
+            class: HubArtifactClass::WasiPlugin,
+            version: "1.0.0".to_owned(),
+            license_spdx: "Apache-2.0".to_owned(),
+            sha256: sha256_hex_lower(b"w"),
+            byte_size: 500,
+            chunk_size: 0,
+            chunk_sha256s: vec![],
+            mirrors: vec![MirrorLocator {
+                url: "https://hub.sharbh.dev/objects/plugins-wasi/slot-demo.wasm".to_owned(),
+                commit_oid: None,
+                provider: "r2".to_owned(),
+            }],
+            canonical_chat_template: None,
+            is_blind_holdout: false,
+            wasi_capability_proof: Some(hub::tuf::WasiCapabilityProof {
+                wit_world: "sharbh:core/tool-host@1.0.0".to_owned(),
+                declared_capabilities: vec!["clock_read".to_owned()],
+                cedar_policy_sha256: sha256_hex_lower(b"permit(principal, action, resource);"),
+                max_fuel_budget: 1000,
+                max_linear_memory_bytes: 1024 * 1024,
+                max_wall_timeout_ms: 1000,
+                max_table_elements: 64,
+            }),
+        },
+    ];
+
+    let mp = hub::marketplace::build_marketplace_shards_for_site(
+        HUB_DEFAULT_TAP_ID,
+        &manifests,
+        &[],
+        &[],
+        root.version,
+        7,
+        9,
+        hub::marketplace::HubBrand::Sharbh,
+        hub::marketplace::SiteMode::Market,
+    )
+    .unwrap_or_else(|e| panic!("build 6-facet marketplace: {e}"));
+
+    let css = hub::ui::render_foundry_css(hub::marketplace::HubBrand::Sharbh);
+    for slot in 0..6 {
+        let radio = format!("id=\"flt-s{slot}\"");
+        assert!(mp.index_html.contains(&radio), "missing {radio}");
+        let card_attr = format!("data-fslot=\"{slot}\"");
+        assert!(mp.index_html.contains(&card_attr), "missing {card_attr}");
+        assert!(
+            css.contains(&format!(".catalog-scope:has(#flt-s{slot}:checked)")),
+            "missing checked CSS rule for slot {slot}"
+        );
+        assert!(
+            css.contains(&format!(".catalog-scope:has(#flt-s{slot}:focus-visible)")),
+            "missing focus-visible CSS rule for slot {slot}"
+        );
+        assert!(
+            css.contains(&format!(".pkg-card:not([data-fslot=\"{slot}\"])")),
+            "missing hide CSS rule for slot {slot}"
+        );
+    }
+    assert!(mp.index_html.contains("<h3 class=\"card-title\">"));
+    assert!(mp.index_html.contains("class=\"catalog-bar\""));
+
+    // Verify hub.* internal envelope decoding (Snap v7, CRL e9) + sha-cell + form-action 'none'.
+    let mut tv = BTreeMap::new();
+    let mut tkeys = BTreeMap::new();
+    for (class, sk) in [
+        (HubArtifactClass::Theme, &theme_sk),
+        (HubArtifactClass::Skill, &skill_sk),
+        (HubArtifactClass::CedarPolicyPack, &cedar_sk),
+        (HubArtifactClass::EvalSmokeSuite, &eval_sk),
+        (HubArtifactClass::ModelWeight, &weight_sk),
+        (HubArtifactClass::WasiPlugin, &wasi_sk),
+    ] {
+        tv.insert(class, 7);
+        tkeys.insert(class, vec![(class_key_id(class), sk)]);
+    }
+    let rev = TufRevocationMetadata {
+        epoch: 9,
+        expires_utc_secs: 2_000_000_000,
+        revoked_key_ids: vec![],
+        revoked_manifest_sha256s: vec![],
+    };
+    let snap = build_signed_hub_snapshot(
+        &root,
+        &rev,
+        &manifests,
+        &HubSnapshotVersions {
+            generated_utc_secs: 1_800_000_000,
+            expires_utc_secs: 2_000_000_000,
+            timestamp_version: 7,
+            snapshot_version: 7,
+            targets_versions: tv,
+        },
+        &HubSnapshotSigningKeys {
+            root: vec![("root-1", &root_sk)],
+            timestamp: vec![("root-1", &root_sk)],
+            snapshot: vec![("root-1", &root_sk)],
+            revocation: vec![("root-1", &root_sk)],
+            targets: tkeys,
+        },
+    )
+    .unwrap_or_else(|e| panic!("build snapshot: {e}"));
+    let hub_html =
+        hub::publish::render_branded_hub_html(&root, &snap, hub::marketplace::HubBrand::Sharbh)
+            .unwrap_or_else(|e| panic!("render hub html: {e}"));
+    assert!(hub_html.contains("class=\"catalog-bar\""));
+    assert!(hub_html.contains("Snap v7"));
+    assert!(hub_html.contains("CRL e9"));
+    assert!(hub_html.contains("class=\"sha-cell\""));
+    assert!(!hub_html.contains("class=\"apple-hero\""));
+    assert!(HUB_PAGES_HEADERS.contains("form-action 'none'"));
+}
+
+fn class_key_id(class: HubArtifactClass) -> &'static str {
+    match class {
+        HubArtifactClass::Theme => "theme-1",
+        HubArtifactClass::Skill => "skill-1",
+        HubArtifactClass::CedarPolicyPack => "cedar-1",
+        HubArtifactClass::EvalSmokeSuite => "eval-1",
+        HubArtifactClass::ModelWeight => "weight-1",
+        HubArtifactClass::WasiPlugin => "wasi-1",
+    }
 }

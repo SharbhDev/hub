@@ -11,8 +11,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_DISPLAY_SUMMARY_BYTES: usize = 512;
-const MAX_INDEX_FEATURED_CARDS: usize = 24;
-const AUTO_OPEN_SHARD_THRESHOLD: usize = 15;
+const INDEX_INLINE_FILTER_CAP: usize = 48;
+const INDEX_PAGINATED_PREVIEW_CAP: usize = 24;
+const MAX_FACET_SLOTS: usize = 16;
+const AUTO_OPEN_SHARD_THRESHOLD: usize = 3;
 
 /// Trinity brand identity emitted for dedicated static Hub and Marketplace origins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -387,7 +389,7 @@ fn render_package_detail_html(
             format!("{}marketplace/p/{slug}/", brand.hub_url()),
             format!("../../../shards/{}.json", escape_html(shard_id)),
             format!(
-                "<a href=\"../../../\">{name} Hub</a> / <a href=\"{market_rel}\">Marketplace</a> / <a href=\"{facet_href}\">{}</a> / <span>{}</span>",
+                "<ol><li><a href=\"../../../\">{name} Hub</a></li><li><a href=\"{market_rel}\">Marketplace</a></li><li><a href=\"{facet_href}\">{}</a></li><li aria-current=\"page\">{}</li></ol>",
                 escape_html(&facet_label),
                 escape_html(&pretty_title),
             ),
@@ -396,7 +398,7 @@ fn render_package_detail_html(
             format!("{}p/{slug}/", brand.market_url()),
             format!("../../shards/{}.json", escape_html(shard_id)),
             format!(
-                "<a href=\"{market_rel}\">Marketplace</a> / <a href=\"{facet_href}\">{}</a> / <span>{}</span>",
+                "<ol><li><a href=\"{market_rel}\">Marketplace</a></li><li><a href=\"{facet_href}\">{}</a></li><li aria-current=\"page\">{}</li></ol>",
                 escape_html(&facet_label),
                 escape_html(&pretty_title),
             ),
@@ -647,7 +649,7 @@ fn render_shard_html(
             .unwrap_or(slug.as_str());
         items.push_str(&format!(
             "<details class=\"listing\" id=\"{slug}\"{open_attr}>\n\
-<summary><a class=\"anchor\" href=\"#{slug}\">#</a> <strong>{}</strong> {tier_badge} {status_badge} <span class=\"badge\">{}</span></summary>\n\
+<summary><strong>{}</strong> {tier_badge} {status_badge} <span class=\"badge\">{}</span></summary>\n\
 {summary_html}\
 <dl class=\"meta-grid\">\
 <dt>Coordinate</dt><dd><code>{}</code></dd>\
@@ -655,11 +657,11 @@ fn render_shard_html(
 <dt>Version</dt><dd>{}</dd>\
 <dt>License</dt><dd>{}</dd>\
 <dt>Size</dt><dd>{} B</dd>\
-<dt>SHA-256</dt><dd><code>{}</code></dd>\
-<dt>Offline check</dt><dd>Verify crlState and DSSE root offline before approval.</dd>\
+<dt>SHA-256</dt><dd><code class=\"sha-cell\" title=\"{}\">{}</code></dd>\
+<dt>Offline check</dt><dd>Verify revocation epoch and Ed25519 root offline before install.</dd>\
 </dl>\n\
 {install_html}\
-<p class=\"listing-actions\"><a class=\"btn btn-sm\" href=\"../p/{}/\">Details &rarr;</a></p>\n\
+<p class=\"listing-actions\"><a class=\"btn btn-sm\" href=\"../p/{}/\">Details &rarr;</a><a class=\"btn btn-sm\" href=\"#{slug}\">Permalink</a></p>\n\
 </details>\n",
             escape_html(&row.id),
             escape_html(&row.license_spdx),
@@ -669,6 +671,7 @@ fn render_shard_html(
             escape_html(&row.license_spdx),
             row.byte_size,
             escape_html(&row.sha256),
+            escape_html(&row.sha256),
             escape_html(detail_slug),
         ));
     }
@@ -677,33 +680,38 @@ fn render_shard_html(
         items.push_str("<p class=\"meta\">No active listings on this page.</p>\n");
     }
 
-    let mut pager = String::new();
-    if shard.total_pages > 1 {
-        pager.push_str("<nav class=\"pager\" aria-label=\"Pagination\">");
+    let make_pager = |label: &str| -> String {
+        if shard.total_pages <= 1 {
+            return String::new();
+        }
+        let mut p = format!("<nav class=\"pager\" aria-label=\"{label}\">");
         if shard.page > 0 {
-            pager.push_str(&format!(
+            p.push_str(&format!(
                 "<a href=\"../{}-p{}/\">Previous</a>",
                 escape_html(&shard.facet),
                 shard.page - 1
             ));
         }
-        pager.push_str(&format!(
+        p.push_str(&format!(
             "<span>Page {} of {}</span>",
             shard.page + 1,
             shard.total_pages
         ));
         if shard.page + 1 < shard.total_pages {
-            pager.push_str(&format!(
+            p.push_str(&format!(
                 "<a href=\"../{}-p{}/\">Next</a>",
                 escape_html(&shard.facet),
                 shard.page + 1
             ));
         }
-        pager.push_str("</nav>\n");
-    }
+        p.push_str("</nav>\n");
+        p
+    };
+    let pager_top = make_pager("Pagination top");
+    let pager_bottom = make_pager("Pagination bottom");
 
-    let tomb_note = if hidden_tombstones > 0 {
-        format!(" | Hidden tombstones: {hidden_tombstones}")
+    let tomb_chip = if hidden_tombstones > 0 {
+        format!("<span class=\"meta-chip\">Hidden tombstones: {hidden_tombstones}</span>")
     } else {
         String::new()
     };
@@ -712,11 +720,10 @@ fn render_shard_html(
         "/{}",
         crate::ui::css_asset_filename_with_fonts(brand, font_css)
     );
-    let hero_mark = crate::ui::brand_mark_svg(brand, "hero", "hero-mark", 56);
     let (breadcrumb_html, canonical) = match mode {
         SiteMode::Hub => (
             format!(
-                "<a href=\"../../\">{} Hub</a> / <a href=\"../\">Marketplace</a> / <span>{}</span>",
+                "<ol><li><a href=\"../../\">{} Hub</a></li><li><a href=\"../\">Marketplace</a></li><li aria-current=\"page\">{}</li></ol>",
                 brand.display_name(),
                 escape_html(&shard.shard_id)
             ),
@@ -724,45 +731,53 @@ fn render_shard_html(
         ),
         SiteMode::Market | SiteMode::App => (
             format!(
-                "<a href=\"{}\">{} Hub</a> / <a href=\"../\">Marketplace</a> / <span>{}</span>",
-                brand.hub_url(),
-                brand.display_name(),
+                "<ol><li><a href=\"../\">Marketplace</a></li><li aria-current=\"page\">{}</li></ol>",
                 escape_html(&shard.shard_id)
             ),
             format!("{}{}/", brand.market_url(), shard.shard_id),
         ),
     };
     let facet_label = pretty_facet_label(&shard.facet);
-    let body = format!(
-        "<p class=\"breadcrumb\">{breadcrumb_html}</p>\n\
-<section class=\"apple-hero apple-hero--compact\">\n\
-{hero_mark}\
-<div class=\"hero-badge\">{} MARKETPLACE SHARD &middot; PAGE {}/{}</div>\n\
-<h1 class=\"gradient-text\">{}</h1>\n\
-<p class=\"lead\">Static signed display shard verified offline against the {name} Hub DSSE snapshot{tomb_note}.</p>\n\
-<div class=\"btn-row\">\
-<a class=\"btn\" href=\"../\">Back to Marketplace</a>\
-<a class=\"btn\" href=\"{}\">{name} Hub</a>\
-</div>\n\
-</section>\n\
-<section class=\"telemetry-rail\" aria-label=\"Shard metrics\"><div class=\"rail-grid\">\
-<div class=\"rail-cell\"><span class=\"rail-num\">{visible_count}</span><span class=\"rail-lbl\">Visible</span></div>\
-<div class=\"rail-cell\"><span class=\"rail-num\">v{root_version}</span><span class=\"rail-lbl\">TUF Root</span></div>\
-<div class=\"rail-cell\"><span class=\"rail-num\">v{snapshot_version}</span><span class=\"rail-lbl\">Snapshot</span></div>\
-<div class=\"rail-cell\"><span class=\"rail-num\">{revocation_epoch}</span><span class=\"rail-lbl\">CRL Epoch</span></div>\
-</div></section>\n\
-<div class=\"panel\"><strong>Offline CLI Search</strong><p>Verify this shard locally before installing:</p>\
-<pre class=\"card-cmd\"><code>srx hub search --snapshot snapshot.json --root root.json --class {} --query term</code></pre></div>\n\
-{pager}{items}{pager}",
-        brand.display_name().to_ascii_uppercase(),
+    let shard_id_esc = escape_html(&shard.shard_id);
+    let facet_esc = escape_html(&shard.facet);
+    let meta_html = format!(
+        "<span class=\"meta-chip\">{visible_count} active</span>\
+<span class=\"meta-chip\">Page {}/{}</span>\
+<span class=\"meta-chip\">tap {}</span>\
+<a class=\"meta-chip\" href=\"/root.json\">Root v{root_version}</a>\
+<a class=\"meta-chip\" href=\"/snapshot.json\">Snap v{snapshot_version}</a>\
+<span class=\"meta-chip\">CRL e{revocation_epoch}</span>\
+{tomb_chip}",
         shard.page + 1,
         shard.total_pages,
-        escape_html(&facet_label),
-        brand.hub_url(),
-        escape_html(&shard.facet),
-        name = brand.display_name(),
+        escape_html(tap_id),
     );
-    let _ = tap_id;
+    let controls_html = format!(
+        "<div class=\"catalog-endpoints\">\
+<a class=\"endpoint-chip\" href=\"../\">All Marketplace</a>\
+<a class=\"endpoint-chip\" href=\"/shards/{shard_id_esc}.json\">shards/{shard_id_esc}.json</a>\
+<a class=\"endpoint-chip\" href=\"{}\">{} Hub</a>\
+</div>",
+        brand.hub_url(),
+        brand.display_name(),
+    );
+    let catalog_bar = crate::ui::render_catalog_bar(
+        &facet_label,
+        "Signed display shard verified offline against the pinned Ed25519 root.",
+        &meta_html,
+        &controls_html,
+    );
+    let body = format!(
+        "<nav class=\"breadcrumb\" aria-label=\"Breadcrumb\">{breadcrumb_html}</nav>\n\
+{catalog_bar}\
+{pager_top}{items}{pager_bottom}\
+<section class=\"ops-section\" id=\"verify\">\
+<div class=\"ops-inline\">\
+<pre class=\"card-cmd\"><code>srx hub search --snapshot snapshot.json --root root.json --class {facet_esc} --query term</code></pre>\
+<a class=\"endpoint-chip\" href=\"../#faq\">Verification FAQ</a>\
+</div>\
+</section>",
+    );
     let title = format!("{} Marketplace — {}", brand.display_name(), shard.shard_id);
     let desc = format!(
         "{} zero-JS signed catalog shard '{}' (page {}/{}).",
@@ -797,10 +812,10 @@ fn render_marketplace_index_html(
     font_css: &str,
 ) -> String {
     let mut facet_cards = String::new();
-    let mut featured_cards = String::new();
-    let mut featured_count = 0usize;
     let mut total_visible_listings = 0usize;
     let mut by_facet: BTreeMap<&str, (usize, usize, usize, Option<&str>)> = BTreeMap::new();
+    let mut rows_by_facet: BTreeMap<&str, Vec<(&HubDisplayRow, String)>> = BTreeMap::new();
+
     for s in shards {
         let slugs = compute_shard_slugs(&s.shard.rows);
         let visible = slugs.iter().filter(|x| x.is_some()).count();
@@ -814,90 +829,140 @@ fn render_marketplace_index_html(
         if entry.3.is_none() {
             entry.3 = Some(s.shard.shard_id.as_str());
         }
-        if featured_count < MAX_INDEX_FEATURED_CARDS {
-            for (row, slug_opt) in s.shard.rows.iter().zip(slugs.iter()) {
-                if featured_count >= MAX_INDEX_FEATURED_CARDS {
-                    break;
-                }
-                let Some(slug) = slug_opt else {
-                    continue;
-                };
-                featured_count += 1;
-                let detail_slug = global_slugs
-                    .get(&row.id)
-                    .map(String::as_str)
-                    .unwrap_or(slug.as_str());
-                let href = format!("p/{}/", escape_html(detail_slug));
-                let tier_badge = match row.trust_tier {
-                    HubTrustTier::SignedManifest => {
-                        "<span class=\"badge badge-ok\">SignedManifest</span>"
-                    }
-                    HubTrustTier::UserPinned => {
-                        "<span class=\"badge badge-warn\">UserPinned</span>"
-                    }
-                    HubTrustTier::Blocked => "<span class=\"badge badge-bad\">Blocked</span>",
-                };
-                let status_badge = match row.status {
-                    HubListingStatus::Active => "",
-                    HubListingStatus::Yanked => " <span class=\"badge badge-warn\">Yanked</span>",
-                    HubListingStatus::Tombstone => "",
-                };
-                let summary_text = if row.summary.is_empty() {
-                    "Signed catalog artifact verified offline against the TUF root."
-                } else {
-                    row.summary.as_str()
-                };
-                let visual_html = crate::ui::theme_swatch_bar(&row.id)
-                    .unwrap_or_else(|| crate::ui::class_icon_chip(row.class.as_str()).to_owned());
-                let pretty_title = friendly_listing_title(&row.id);
-                let cmd_html = match row.install_command() {
-                    Some(cmd) => format!(
-                        "<pre class=\"card-cmd\"><code>{}</code></pre>",
-                        escape_html(&cmd)
-                    ),
-                    None => String::new(),
-                };
-                featured_cards.push_str(&format!(
-                    "<article class=\"pkg-card\" data-facet=\"{}\">\n\
-<div class=\"card-visual\">{visual_html}</div>\n\
-<div class=\"card-top\"><span class=\"badge\">{}</span> {tier_badge}{status_badge}</div>\n\
-<div class=\"card-head\"><div class=\"card-title-row\"><a href=\"{href}\">{}</a><span class=\"card-ver\">v{}</span></div><span class=\"card-id\">{}</span></div>\n\
-<p class=\"card-desc\">{}</p>\n\
-{cmd_html}\n\
-<div class=\"card-foot\"><span>{} &middot; {} B</span><a href=\"{href}\">Inspect {}</a></div>\n\
-</article>\n",
-                    escape_html(&s.shard.facet),
-                    escape_html(&pretty_facet_label(row.class.as_str())),
-                    escape_html(&pretty_title),
-                    escape_html(&row.version),
-                    escape_html(&row.id),
-                    escape_html(summary_text),
-                    escape_html(&row.license_spdx),
-                    row.byte_size,
-                    crate::ui::ICON_ARROW_RIGHT,
-                ));
-            }
+        let bucket = rows_by_facet.entry(s.shard.facet.as_str()).or_default();
+        for (row, slug_opt) in s.shard.rows.iter().zip(slugs.iter()) {
+            let Some(slug) = slug_opt else {
+                continue;
+            };
+            let detail_slug = global_slugs
+                .get(&row.id)
+                .cloned()
+                .unwrap_or_else(|| slug.clone());
+            bucket.push((row, detail_slug));
         }
     }
 
     let facet_count = by_facet.len();
-    let mut filter_inputs = String::from(
-        "<input class=\"filter-input\" type=\"radio\" name=\"cat-filter\" id=\"flt-all\" checked>\n",
-    );
-    let mut filter_pills = format!(
-        "<label class=\"filter-pill\" for=\"flt-all\"><span>All</span><span class=\"facet-count\">{total_visible_listings}</span></label>\n"
-    );
+    let inline_filter =
+        total_visible_listings <= INDEX_INLINE_FILTER_CAP && facet_count <= MAX_FACET_SLOTS;
+    let slot_by_facet: BTreeMap<&str, usize> = by_facet
+        .keys()
+        .enumerate()
+        .map(|(i, facet)| (*facet, i))
+        .collect();
+
+    let mut selected_cards: Vec<(&str, &HubDisplayRow, String)> = Vec::new();
+    if inline_filter {
+        for (facet, items) in &rows_by_facet {
+            for (row, detail_slug) in items {
+                selected_cards.push((*facet, *row, detail_slug.clone()));
+            }
+        }
+    } else {
+        let mut cursor = 0usize;
+        while selected_cards.len() < INDEX_PAGINATED_PREVIEW_CAP {
+            let mut added = false;
+            for (facet, items) in &rows_by_facet {
+                if let Some((row, detail_slug)) = items.get(cursor) {
+                    selected_cards.push((*facet, *row, detail_slug.clone()));
+                    added = true;
+                    if selected_cards.len() >= INDEX_PAGINATED_PREVIEW_CAP {
+                        break;
+                    }
+                }
+            }
+            if !added {
+                break;
+            }
+            cursor += 1;
+        }
+    }
+
+    let mut featured_cards = String::new();
+    for (facet, row, detail_slug) in &selected_cards {
+        let href = format!("p/{}/", escape_html(detail_slug));
+        let tier_badge = match row.trust_tier {
+            HubTrustTier::SignedManifest => "<span class=\"badge badge-ok\">SignedManifest</span>",
+            HubTrustTier::UserPinned => "<span class=\"badge badge-warn\">UserPinned</span>",
+            HubTrustTier::Blocked => "<span class=\"badge badge-bad\">Blocked</span>",
+        };
+        let status_badge = match row.status {
+            HubListingStatus::Active => "",
+            HubListingStatus::Yanked => " <span class=\"badge badge-warn\">Yanked</span>",
+            HubListingStatus::Tombstone => "",
+        };
+        let summary_text = if row.summary.is_empty() {
+            "Signed catalog artifact verified offline against the TUF root."
+        } else {
+            row.summary.as_str()
+        };
+        let visual_html = crate::ui::theme_swatch_bar(&row.id)
+            .unwrap_or_else(|| crate::ui::class_icon_chip(row.class.as_str()).to_owned());
+        let pretty_title = friendly_listing_title(&row.id);
+        let cmd_html = match row.install_command() {
+            Some(cmd) => format!(
+                "<pre class=\"card-cmd\"><code>{}</code></pre>",
+                escape_html(&cmd)
+            ),
+            None => String::new(),
+        };
+        let slot_attr = slot_by_facet
+            .get(facet)
+            .filter(|_| inline_filter)
+            .map(|slot| format!(" data-fslot=\"{slot}\""))
+            .unwrap_or_default();
+        featured_cards.push_str(&format!(
+            "<article class=\"pkg-card\" data-facet=\"{}\"{slot_attr}>\n\
+<div class=\"card-visual\">{visual_html}</div>\n\
+<div class=\"card-top\"><span class=\"badge\">{}</span> {tier_badge}{status_badge}</div>\n\
+<div class=\"card-head\"><div class=\"card-title-row\"><h3 class=\"card-title\"><a href=\"{href}\">{}</a></h3><span class=\"card-ver\">v{}</span></div><span class=\"card-id\">{}</span></div>\n\
+<p class=\"card-desc\">{}</p>\n\
+{cmd_html}\n\
+<div class=\"card-foot\"><span>{} &middot; {} B</span><a href=\"{href}\">Inspect {}</a></div>\n\
+</article>\n",
+            escape_html(facet),
+            escape_html(&pretty_facet_label(row.class.as_str())),
+            escape_html(&pretty_title),
+            escape_html(&row.version),
+            escape_html(&row.id),
+            escape_html(summary_text),
+            escape_html(&row.license_spdx),
+            row.byte_size,
+            crate::ui::ICON_ARROW_RIGHT,
+        ));
+    }
+
+    let mut filter_inputs = String::new();
+    let mut filter_pills = String::new();
+    if inline_filter {
+        filter_inputs.push_str(
+            "<input class=\"filter-input\" type=\"radio\" name=\"cat-filter\" id=\"flt-all\" checked>\n",
+        );
+        filter_pills.push_str(&format!(
+            "<label class=\"filter-pill\" for=\"flt-all\"><span>All</span><span class=\"facet-count\">{total_visible_listings}</span></label>\n"
+        ));
+    } else {
+        filter_pills.push_str(&format!(
+            "<a class=\"filter-pill\" href=\"#shards\"><span>All</span><span class=\"facet-count\">{total_visible_listings}</span></a>\n"
+        ));
+    }
     for (facet, (pages, visible, total, first_id)) in &by_facet {
         let target = first_id.unwrap_or(*facet);
         let target_esc = escape_html(target);
         let facet_esc = escape_html(facet);
         let label_esc = escape_html(&pretty_facet_label(facet));
-        filter_inputs.push_str(&format!(
-            "<input class=\"filter-input\" type=\"radio\" name=\"cat-filter\" id=\"flt-{facet_esc}\">\n"
-        ));
-        filter_pills.push_str(&format!(
-            "<label class=\"filter-pill\" for=\"flt-{facet_esc}\"><span>{label_esc}</span><span class=\"facet-count\">{visible}</span></label>\n"
-        ));
+        if inline_filter && let Some(slot) = slot_by_facet.get(facet) {
+            filter_inputs.push_str(&format!(
+                "<input class=\"filter-input\" type=\"radio\" name=\"cat-filter\" id=\"flt-s{slot}\">\n"
+            ));
+            filter_pills.push_str(&format!(
+                "<label class=\"filter-pill\" for=\"flt-s{slot}\"><span>{label_esc}</span><span class=\"facet-count\">{visible}</span></label>\n"
+            ));
+        } else {
+            filter_pills.push_str(&format!(
+                "<a class=\"filter-pill\" href=\"{target_esc}/\"><span>{label_esc}</span><span class=\"facet-count\">{visible}</span></a>\n"
+            ));
+        }
         facet_cards.push_str(&format!(
             "<tr><td><a href=\"{target_esc}/\"><strong>{label_esc}</strong></a></td><td>{pages}</td><td>{visible}</td><td>{total}</td><td><code>srx hub search --class {facet_esc} --query term</code></td></tr>\n"
         ));
@@ -909,322 +974,111 @@ fn render_marketplace_index_html(
         );
     }
 
-    let catalog_section = if featured_cards.is_empty() {
-        String::new()
-    } else {
-        let more_note = if total_visible_listings > featured_count {
-            format!(
-                "<p class=\"meta\">Showing {featured_count} of {total_visible_listings} signed listings. Open a shard below for full paginated listings.</p>"
-            )
-        } else {
-            "<p>Filter by facet instantaneously with pure CSS — zero JavaScript executed.</p>"
-                .to_owned()
-        };
-        format!(
-            "<div class=\"catalog-scope\">\n\
-<div class=\"section-head\"><div><h2>Signed Catalog</h2>{more_note}</div></div>\n\
-{filter_inputs}<div class=\"filter-bar\" role=\"group\" aria-label=\"Filter catalog by facet\">\n{filter_pills}</div>\n\
-<div class=\"card-grid spotlight-grid\">\n{featured_cards}</div>\n\
-</div>\n"
-        )
-    };
-
     let css_href = format!(
         "/{}",
         crate::ui::css_asset_filename_with_fonts(brand, font_css)
     );
-    let hero_mark = crate::ui::brand_mark_img("hero-mark", 64);
     let brand_slug = brand.slug();
-    let term_stage = crate::ui::render_terminal_stage(
-        &format!("srx hub · {}", brand.display_name()),
-        &[
-            (
-                "tc-dim",
-                &format!("$ srx hub sync --brand {brand_slug} --egress-tier internet_relay"),
-            ),
-            (
-                "tc-ok",
-                &format!(
-                    "OK: verified tap={tap_id} listings={total_visible_listings} facets={facet_count} root=v{root_version}"
-                ),
-            ),
-            (
-                "tc-info",
-                &format!("$ srx hub search --brand {brand_slug} --query {brand_slug}"),
-            ),
-            ("tc-dim", "$ srx hub verify --snapshot snapshot.json"),
-        ],
-    );
-    let (breadcrumb_html, canonical) = match mode {
-        SiteMode::Hub => (
-            format!(
-                "<a href=\"../\">{} Hub</a> / <span>Marketplace</span>",
-                brand.display_name()
-            ),
-            format!("{}marketplace/", brand.hub_url()),
-        ),
-        SiteMode::Market | SiteMode::App => (
-            format!(
-                "<a href=\"{}\">{} Hub</a> / <span>Marketplace</span>",
-                brand.hub_url(),
-                brand.display_name()
-            ),
-            brand.market_url().to_owned(),
-        ),
+    let name = brand.display_name();
+    let canonical = match mode {
+        SiteMode::Hub => format!("{}marketplace/", brand.hub_url()),
+        SiteMode::Market | SiteMode::App => brand.market_url().to_owned(),
     };
-    let nx_sections = {
-        use crate::nx::{
-            NxAccordionItem, NxBadge, NxFlow, NxFlowNode, NxGauge, NxIslandCta, NxStep, NxStepper,
-            NxTone, render_accordion, render_flow, render_gauges, render_island_cta,
-            render_stepper,
-        };
-        let flow = render_flow(&NxFlow {
-            id: "mkt-flow",
-            aria_label: "Zero-trust package verification pipeline",
-            nodes: &[
-                NxFlowNode {
-                    id: "mkt-f1",
-                    eyebrow: "01 · Fetch",
-                    title: "Signed Catalog",
-                    sub: "snapshot.json + shards",
-                    tone: NxTone::Info,
-                },
-                NxFlowNode {
-                    id: "mkt-f2",
-                    eyebrow: "02 · Verify",
-                    title: "TUF + DSSE v1",
-                    sub: "Ed25519 root-1 offline",
-                    tone: NxTone::Ok,
-                },
-                NxFlowNode {
-                    id: "mkt-f3",
-                    eyebrow: "03 · Isolate",
-                    title: "srx-proxy Pull",
-                    sub: "Zero ambient auth",
-                    tone: NxTone::Warn,
-                },
-                NxFlowNode {
-                    id: "mkt-f4",
-                    eyebrow: "04 · Seal",
-                    title: "0400 CAS + CRL",
-                    sub: "BLAKE3 + Fresh tap pin",
-                    tone: NxTone::Accent,
-                },
-            ],
-        });
-        let sync_cmd = format!("srx hub sync --brand {brand_slug} --egress-tier internet_relay");
-        let search_cmd = format!("srx hub search --brand {brand_slug} --query {brand_slug}");
-        let install_cmd = match brand {
-            HubBrand::Sharbh => {
-                "srx plugin add hub/themes/aranya@0.0.1 --egress-tier internet_relay"
-            }
-            HubBrand::Shulni => {
-                "srx plugin add shulni/skills/shulni-c11-audit@0.0.1 --egress-tier internet_relay"
-            }
-            HubBrand::Prangri => {
-                "srx plugin add prangri/policies-cedar/airgap-default@0.0.1 --egress-tier internet_relay"
-            }
-        };
-        let stepper = render_stepper(&NxStepper {
-            id: "mkt-lifecycle",
-            aria_label: "Package sync, search, install, and audit lifecycle",
-            steps: &[
-                NxStep {
-                    label: "Sync",
-                    eyebrow: "Step 01 · Per-Tap Cache",
-                    title: "Sync signed snapshot to local cache",
-                    body: "Fetch snapshot.json through isolated srx-proxy and verify against the compiled-in Trinity Ed25519 TUF root.",
-                    code: Some(&sync_cmd),
-                    badges: &[
-                        NxBadge {
-                            label: "Ed25519",
-                            tone: NxTone::Ok,
-                        },
-                        NxBadge {
-                            label: "0400 Cache",
-                            tone: NxTone::Info,
-                        },
-                    ],
-                },
-                NxStep {
-                    label: "Search",
-                    eyebrow: "Step 02 · Offline Discovery",
-                    title: "Search cached manifests with zero flags",
-                    body: "Query themes, skills, Cedar policy packs, and eval smoke suites completely offline with copyable coordinates.",
-                    code: Some(&search_cmd),
-                    badges: &[
-                        NxBadge {
-                            label: "AirgapLocal",
-                            tone: NxTone::Ok,
-                        },
-                        NxBadge {
-                            label: "Zero Flags",
-                            tone: NxTone::Accent,
-                        },
-                    ],
-                },
-                NxStep {
-                    label: "Install",
-                    eyebrow: "Step 03 · Verified CAS",
-                    title: "Verify digests and persist tap CRL state",
-                    body: "Download the signed artifact, verify exact SHA-256 and byte length, validate assets, and record Fresh CRL metadata.",
-                    code: Some(install_cmd),
-                    badges: &[
-                        NxBadge {
-                            label: "Dormant First",
-                            tone: NxTone::Warn,
-                        },
-                        NxBadge {
-                            label: "CRL Fresh",
-                            tone: NxTone::Ok,
-                        },
-                    ],
-                },
-                NxStep {
-                    label: "Audit",
-                    eyebrow: "Step 04 · Doctor Gate",
-                    title: "Confirm CAS integrity and zero stale CRLs",
-                    body: "Inspect installed packages, bound tap versions, and BLAKE3 CAS digests directly inside srx-kernel.db.",
-                    code: Some("srx plugin tap list --json && srx doctor --json"),
-                    badges: &[
-                        NxBadge {
-                            label: "BLAKE3 CAS",
-                            tone: NxTone::Info,
-                        },
-                        NxBadge {
-                            label: "Rollback Guard",
-                            tone: NxTone::Accent,
-                        },
-                    ],
-                },
-            ],
-        });
-        let gauges = render_gauges(&[
-            NxGauge {
-                value: "0 B",
-                label: "Client JS & WASM",
-                status: "Measured",
-                pct: 100,
-                tone: NxTone::Ok,
-                aria_label: "0 bytes JavaScript and WebAssembly",
-            },
-            NxGauge {
-                value: "100%",
-                label: "Ed25519 DSSE Signed",
-                status: "Enforced",
-                pct: 100,
-                tone: NxTone::Ok,
-                aria_label: "100 percent Ed25519 DSSE signed manifests",
-            },
-            NxGauge {
-                value: "On",
-                label: "AirgapLocal Default",
-                status: "Fail-Closed",
-                pct: 100,
-                tone: NxTone::Info,
-                aria_label: "AirgapLocal default egress tier",
-            },
-            NxGauge {
-                value: "100%",
-                label: "CSP connect-src 'none'",
-                status: "Active",
-                pct: 100,
-                tone: NxTone::Accent,
-                aria_label: "Strict CSP connect-src none active",
-            },
-        ]);
-        let faq = render_accordion(
+
+    let meta_html = format!(
+        "<span class=\"meta-chip\">{total_visible_listings} packages</span>\
+<a class=\"meta-chip\" href=\"/root.json\">Root v{root_version}</a>\
+<a class=\"meta-chip\" href=\"/snapshot.json\">Snap v{snapshot_version}</a>\
+<a class=\"meta-chip\" href=\"#verify\">CRL e{revocation_epoch}</a>"
+    );
+    let controls_html = if facet_count > 0 {
+        format!(
+            "<div class=\"filter-bar\" role=\"group\" aria-label=\"Filter catalog by facet\">\n{filter_pills}</div>"
+        )
+    } else {
+        String::new()
+    };
+    let catalog_bar = crate::ui::render_catalog_bar(
+        &format!("{name} Marketplace"),
+        "Signed packages verified offline against pinned Ed25519 keys.",
+        &meta_html,
+        &controls_html,
+    );
+
+    let preview_note = if !inline_filter && total_visible_listings > selected_cards.len() {
+        format!(
+            "<p class=\"meta\">Preview shows {} of {total_visible_listings} packages across {facet_count} facets. Select a facet pill above or open a shard below for full pages.</p>\n",
+            selected_cards.len(),
+        )
+    } else {
+        String::new()
+    };
+
+    let cards_block = if featured_cards.is_empty() {
+        "<p class=\"meta\">No signed packages published yet.</p>\n".to_owned()
+    } else {
+        format!(
+            "<h2 class=\"sr-only\">Signed Catalog</h2>\n{preview_note}<div class=\"card-grid spotlight-grid\">\n{featured_cards}</div>\n"
+        )
+    };
+
+    let faq = {
+        use crate::nx::{NxAccordionItem, render_accordion};
+        render_accordion(
             "mkt-faq",
             &[
                 NxAccordionItem {
                     question: "How does AirgapLocal verification work offline?",
-                    answer: "Every snapshot and manifest is verified offline against the compiled-in Trinity Ed25519 TUF root-1 before any artifact enters the local 0400 CAS.",
-                    open: true,
+                    answer: "Every snapshot and manifest checks against the compiled-in Trinity Ed25519 root-1 before any file enters the local 0400 CAS.",
+                    open: false,
                 },
                 NxAccordionItem {
                     question: "Can I pin a custom private TUF root?",
-                    answer: "Yes. Pass --root root.json on srx hub verify, srx hub sync, srx hub search, or srx plugin add to bind a private organizational tap.",
+                    answer: "Yes. Pass --root root.json on srx hub verify, srx hub sync, srx hub search, or srx plugin add to bind a private tap.",
                     open: false,
                 },
                 NxAccordionItem {
-                    question: "How does instant facet filtering work with 0 B JS?",
-                    answer: "Radio inputs paired with CSS :has() selectors toggle visible package cards in the browser compositor with zero script execution.",
-                    open: false,
-                },
-                NxAccordionItem {
-                    question: "Which SPDX licenses are permitted in the catalog?",
+                    question: "Which SPDX licenses pass catalog checks?",
                     answer: "Only permissive licenses pass srx-hub catalog-check (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unlicense, CC0-1.0, and LLVM exception).",
                     open: false,
                 },
             ],
-        );
-        let cta = render_island_cta(&NxIslandCta {
-            eyebrow: "Sharbh Trinity Ecosystem",
-            title: &format!("Verify, browse, and build across {}", brand.display_name()),
-            body: "Every origin shares the exact same zero-JS Foundry design system, Morph Fidelity FX controls, and strict CSP posture.",
-            primary_href: brand.hub_url(),
-            primary_label: &format!("Open {} Hub", brand.display_name()),
-            secondary_href: Some(brand.website_url()),
-            secondary_label: Some(&format!("{} Website", brand.display_name())),
-            badges: &[
-                NxBadge {
-                    label: "0 B JS",
-                    tone: NxTone::Ok,
-                },
-                NxBadge {
-                    label: "TUF + DSSE v1",
-                    tone: NxTone::Info,
-                },
-                NxBadge {
-                    label: "Apache-2.0",
-                    tone: NxTone::Accent,
-                },
-            ],
-        });
-        format!(
-            "<div class=\"nx-section\"><div class=\"section-head\"><div><h2>Zero-Trust Verification Pipeline</h2><p>Cryptographic chain from signed static catalog to sealed local CAS.</p></div></div>{flow}</div>\n\
-<div class=\"nx-section\"><div class=\"section-head\"><div><h2>Four-Step CLI Workflow</h2><p>Zero-config commands using the compiled-in Trinity Ed25519 TUF root.</p></div></div>{stepper}</div>\n\
-<div class=\"nx-section\"><div class=\"section-head\"><div><h2>Security &amp; Budget Posture</h2><p>Measured build invariants across every Trinity Hub and Marketplace origin.</p></div></div>{gauges}</div>\n\
-<div class=\"nx-section\"><div class=\"section-head\"><div><h2>Frequently Asked Questions</h2><p>Offline verification, private taps, zero-JS filters, and licensing rules.</p></div></div>{faq}</div>\n\
-<div class=\"nx-section\">{cta}</div>"
         )
     };
+
+    let sync_cmd = format!("srx hub sync --brand {brand_slug} --egress-tier internet_relay");
+    let search_cmd = format!("srx hub search --brand {brand_slug} --query {brand_slug}");
     let body = format!(
-        "<p class=\"breadcrumb\">{breadcrumb_html}</p>\n\
-<section class=\"apple-hero\">\n\
-{hero_mark}\
-<div class=\"hero-badge hero-badge--ok\"><span class=\"beacon-dot\" aria-hidden=\"true\"></span> LIVE SIGNED CATALOG &middot; {total_visible_listings} PACKAGES &middot; 0 B JS</div>\n\
-<h1 class=\"gradient-text\">{} Marketplace</h1>\n\
-<p class=\"lead\">Static, signed catalog discovery over DSSE v1 Ed25519 snapshots. Zero JavaScript, zero WebAssembly, zero cookies, and AirgapLocal verification by default.</p>\n\
-<div class=\"btn-row\">\
-<a class=\"btn btn-primary\" href=\"{}\">Open {} Hub {}</a>\
-<a class=\"btn\" href=\"{}\">{} Website</a>\
-<a class=\"btn\" href=\"{}\">{} App</a>\
+        "<div class=\"catalog-scope\">\n\
+{filter_inputs}\
+{catalog_bar}\
+{cards_block}\
 </div>\n\
-{term_stage}\
-</section>\n\
-<section class=\"telemetry-rail\" aria-label=\"Catalog metrics\"><div class=\"rail-grid\">\
-<div class=\"rail-cell\"><span class=\"rail-num\">{total_visible_listings}</span><span class=\"rail-lbl\">Signed Listings</span></div>\
-<div class=\"rail-cell\"><span class=\"rail-num\">{facet_count}</span><span class=\"rail-lbl\">Catalog Facets</span></div>\
-<div class=\"rail-cell\"><span class=\"rail-num\">v{root_version}</span><span class=\"rail-lbl\">TUF Root</span></div>\
-<div class=\"rail-cell\"><span class=\"rail-num\">{revocation_epoch}</span><span class=\"rail-lbl\">CRL Epoch</span></div>\
-</div></section>\n\
-{catalog_section}<div class=\"section-head\"><div><h2>Catalog Facets</h2><p>Direct links to paginated, offline-verifiable display shards.</p></div></div>\n\
+<section class=\"ops-section\" id=\"shards\">\n\
+<h2>Catalog Shards</h2>\n\
+<p>Paginated display shards for offline search and tap {tap_id_esc}.</p>\n\
 <div class=\"table-scroll\"><table>\n<thead><tr><th>Facet</th><th>Pages</th><th>Visible</th><th>Total</th><th>Offline Search</th></tr></thead>\n<tbody>\n{facet_cards}</tbody>\n</table></div>\n\
-{nx_sections}",
-        brand.display_name(),
-        brand.hub_url(),
-        brand.display_name(),
-        crate::ui::ICON_ARROW_RIGHT,
-        brand.website_url(),
-        brand.display_name(),
-        brand.app_url(),
-        brand.display_name(),
+</section>\n\
+<section class=\"ops-section\" id=\"verify\">\n\
+<h2>CLI Quickstart &amp; Offline Verification</h2>\n\
+<p>Use the compiled-in Trinity Ed25519 root or pass <code>--root root.json</code> for private taps. Add <code>--allow-wasi-plugins</code> when you verify WASI entries.</p>\n\
+<div class=\"ops-grid\">\n\
+<div class=\"ops-card\"><h3>1. Sync Snapshot</h3><pre class=\"card-cmd\"><code>{}</code></pre></div>\n\
+<div class=\"ops-card\"><h3>2. Search Offline</h3><pre class=\"card-cmd\"><code>{}</code></pre></div>\n\
+<div class=\"ops-card\"><h3>3. Verify Bundle</h3><pre class=\"card-cmd\"><code>srx hub verify --snapshot snapshot.json --root root.json</code></pre></div>\n\
+</div>\n\
+</section>\n\
+<section class=\"ops-section\" id=\"faq\">\n\
+<h2>Verification FAQ</h2>\n\
+{faq}\n\
+</section>",
+        escape_html(&sync_cmd),
+        escape_html(&search_cmd),
+        tap_id_esc = escape_html(tap_id),
     );
-    let title = format!("{} Marketplace", brand.display_name());
+    let title = format!("{name} Marketplace");
     let desc = format!(
-        "Zero-JS static signed catalog discovery for {} (Root v{root_version}, Snapshot v{snapshot_version}, CRL epoch {revocation_epoch}).",
-        brand.display_name()
+        "Zero-JS static signed catalog discovery for {name} (Root v{root_version}, Snapshot v{snapshot_version}, CRL epoch {revocation_epoch})."
     );
     crate::ui::render_foundry_page(&crate::ui::FoundryPage {
         brand,

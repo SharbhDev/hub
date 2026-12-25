@@ -3,12 +3,13 @@
 use crate::dsse::decode_base64_bounded;
 use crate::marketplace::{GeneratedMarketplace, HubBrand, SiteMode, package_slug};
 use crate::tuf::{
-    HUB_MAX_SNAPSHOT_BYTES, HubError, HubManifest, StaticHubSnapshot, TufRootMetadata,
+    HUB_MAX_SNAPSHOT_BYTES, HubError, HubManifest, StaticHubSnapshot, TufRevocationMetadata,
+    TufRootMetadata, TufSnapshotMetadata,
 };
 use crate::ui::{
     FoundryPage, ICON_ARROW_RIGHT, brand_favicon_svg, brand_mark_img,
-    css_asset_filename_with_fonts, escape_html, render_foundry_css_with_fonts, render_foundry_page,
-    render_terminal_stage,
+    css_asset_filename_with_fonts, escape_html, render_catalog_bar, render_foundry_css_with_fonts,
+    render_foundry_page, render_terminal_stage,
 };
 use serde::Serialize;
 use std::fs::{self, OpenOptions};
@@ -174,8 +175,8 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8], label: &str) -> Result<(), H
     Ok(())
 }
 
-/// Strict Cloudflare Pages `_headers` enforcing `0 B JS`, `style-src 'self'`, `font-src 'self'`, `connect-src 'none'`, and caching.
-pub const HUB_PAGES_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: DENY\n  Referrer-Policy: no-referrer\n\n/index.html\n  Cache-Control: public, max-age=60, must-revalidate\n\n/marketplace/*\n  Cache-Control: public, max-age=60, must-revalidate\n\n/shards/*\n  Cache-Control: public, max-age=60, must-revalidate\n\n/style.css\n  Cache-Control: public, max-age=3600, must-revalidate\n\n/style-*.css\n  Cache-Control: public, max-age=31536000, immutable\n\n/fonts/*\n  Cache-Control: public, max-age=31536000, immutable\n  Content-Type: font/woff\n\n/mark.svg\n  Cache-Control: public, max-age=86400, must-revalidate\n\n/feed.xml\n  Cache-Control: public, max-age=300, must-revalidate\n\n/snapshot.json\n  Cache-Control: public, max-age=60, must-revalidate\n\n/root.json\n  Cache-Control: public, max-age=300, must-revalidate\n\n/objects/*\n  Cache-Control: public, max-age=31536000, immutable\n";
+/// Strict Cloudflare Pages `_headers` enforcing `0 B JS`, `style-src 'self'`, `font-src 'self'`, `connect-src 'none'`, `form-action 'none'`, and caching.
+pub const HUB_PAGES_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: DENY\n  Referrer-Policy: no-referrer\n\n/index.html\n  Cache-Control: public, max-age=60, must-revalidate\n\n/marketplace/*\n  Cache-Control: public, max-age=60, must-revalidate\n\n/shards/*\n  Cache-Control: public, max-age=60, must-revalidate\n\n/style.css\n  Cache-Control: public, max-age=3600, must-revalidate\n\n/style-*.css\n  Cache-Control: public, max-age=31536000, immutable\n\n/fonts/*\n  Cache-Control: public, max-age=31536000, immutable\n  Content-Type: font/woff\n\n/mark.svg\n  Cache-Control: public, max-age=86400, must-revalidate\n\n/feed.xml\n  Cache-Control: public, max-age=300, must-revalidate\n\n/snapshot.json\n  Cache-Control: public, max-age=60, must-revalidate\n\n/root.json\n  Cache-Control: public, max-age=300, must-revalidate\n\n/objects/*\n  Cache-Control: public, max-age=31536000, immutable\n";
 
 /// Compact accessible stylesheet with zero external fonts, images, or URLs.
 pub const HUB_STATIC_CSS: &str = ":root{color-scheme:light dark;font-family:system-ui,-apple-system,sans-serif;line-height:1.5}body{margin:2rem auto;max-width:72rem;padding:0 1rem}h1,h2{line-height:1.2}code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9rem}table{border-collapse:collapse;width:100%;margin-top:1rem}th,td{border:1px solid #8886;padding:.5rem;text-align:left;vertical-align:top;word-break:break-word}th{background:#8882}.meta{opacity:.8;font-size:.95rem}.nav,.pager{display:flex;gap:.75rem;align-items:center;flex-wrap:wrap;margin:1rem 0}.badge{display:inline-block;border:1px solid #8886;border-radius:999px;padding:.1rem .5rem;font-size:.78rem;font-weight:600}.badge-ok{border-color:#2e9e5b;color:#2e9e5b}.badge-warn{border-color:#c98a1c;color:#c98a1c}.badge-bad{border-color:#cc3b3b;color:#cc3b3b}details.listing{border:1px solid #8886;border-radius:.5rem;padding:.65rem .9rem;margin:.75rem 0}details.listing:target{border-color:#c98a1c;outline:2px solid #c98a1c66}details.listing summary{cursor:pointer;list-style:none}details.listing summary .anchor{text-decoration:none;opacity:.6;margin-right:.35rem}.meta-grid{display:grid;grid-template-columns:max-content 1fr;gap:.25rem .9rem;margin:.6rem 0}.meta-grid dt{font-weight:600;opacity:.85}.meta-grid dd{margin:0;word-break:break-word}\n";
@@ -216,14 +217,40 @@ pub fn render_branded_hub_html(
     render_branded_hub_html_with_fonts(root, snapshot, brand, "")
 }
 
+const MAX_HUB_INLINE_ROWS: usize = 250;
+
 fn render_branded_hub_html_with_fonts(
     root: &TufRootMetadata,
     snapshot: &StaticHubSnapshot,
     brand: HubBrand,
     font_css: &str,
 ) -> Result<String, HubError> {
+    let snap_meta: TufSnapshotMetadata =
+        decode_base64_bounded(&snapshot.snapshot_envelope.payload, HUB_MAX_SNAPSHOT_BYTES)
+            .map_err(HubError::Dsse)
+            .and_then(|bytes| {
+                serde_json::from_slice(&bytes).map_err(|e| HubError::InvalidMetadata {
+                    detail: format!("decode snapshot payload: {e}"),
+                })
+            })?;
+    let rev_meta: TufRevocationMetadata = decode_base64_bounded(
+        &snapshot.revocation_envelope.payload,
+        HUB_MAX_SNAPSHOT_BYTES,
+    )
+    .map_err(HubError::Dsse)
+    .and_then(|bytes| {
+        serde_json::from_slice(&bytes).map_err(|e| HubError::InvalidMetadata {
+            detail: format!("decode revocation payload: {e}"),
+        })
+    })?;
+
+    let total_manifests = snapshot.manifest_envelopes.len();
     let mut rows = String::new();
-    for env in snapshot.manifest_envelopes.values() {
+    for env in snapshot
+        .manifest_envelopes
+        .values()
+        .take(MAX_HUB_INLINE_ROWS)
+    {
         let payload =
             decode_base64_bounded(&env.payload, HUB_MAX_SNAPSHOT_BYTES).map_err(HubError::Dsse)?;
         let manifest: HubManifest =
@@ -232,272 +259,99 @@ fn render_branded_hub_html_with_fonts(
             })?;
         let pkg_slug = package_slug(&manifest.id);
         let market_pkg_url = format!("{}p/{pkg_slug}/", brand.market_url());
+        let sha_esc = escape_html(&manifest.sha256);
         rows.push_str(&format!(
-            "<tr><td><a href=\"marketplace/p/{pkg_slug}/\"><code>{}</code></a></td><td>{}</td><td>{}</td><td>{}</td><td><code>{}</code></td><td><a href=\"{market_pkg_url}\">Inspect</a></td></tr>\n",
+            "<tr><td><a href=\"/marketplace/p/{pkg_slug}/\"><code>{}</code></a></td><td>{}</td><td>{}</td><td>{}</td><td><code class=\"sha-cell\" title=\"{sha_esc}\">{sha_esc}</code></td><td><a href=\"{market_pkg_url}\">Inspect</a></td></tr>\n",
             escape_html(&manifest.id),
             escape_html(manifest.class.as_str()),
             escape_html(&manifest.version),
             escape_html(&manifest.license_spdx),
-            escape_html(&manifest.sha256),
         ));
     }
 
-    let name = brand.display_name();
-    let css_href = format!("/{}", css_asset_filename_with_fonts(brand, font_css));
-    let hero_mark = brand_mark_img("hero-mark", 64);
-    let hub_nx = {
-        use crate::nx::{
-            NxBadge, NxBentoCard, NxCompare, NxCompareRow, NxFlow, NxFlowNode, NxGauge,
-            NxIslandCta, NxTone, render_bento, render_compare, render_flow, render_gauges,
-            render_island_cta,
-        };
-        let flow = render_flow(&NxFlow {
-            id: "hub-tuf-flow",
-            aria_label: "TUF and DSSE cryptographic verification chain",
-            nodes: &[
-                NxFlowNode {
-                    id: "hub-f1",
-                    eyebrow: "01 · Trust Anchor",
-                    title: "Root v1",
-                    sub: "Pinned Ed25519 keys",
-                    tone: NxTone::Info,
-                },
-                NxFlowNode {
-                    id: "hub-f2",
-                    eyebrow: "02 · Freshness",
-                    title: "Timestamp + CRL",
-                    sub: "Anti-rollback epoch",
-                    tone: NxTone::Ok,
-                },
-                NxFlowNode {
-                    id: "hub-f3",
-                    eyebrow: "03 · Integrity",
-                    title: "Snapshot vN",
-                    sub: "SHA-256 bindings",
-                    tone: NxTone::Warn,
-                },
-                NxFlowNode {
-                    id: "hub-f4",
-                    eyebrow: "04 · Delegation",
-                    title: "Per-Class Targets",
-                    sub: "4 isolated roles",
-                    tone: NxTone::Accent,
-                },
-            ],
-        });
-        let gauges = render_gauges(&[
-            NxGauge {
-                value: "0 B",
-                label: "Client JS & WASM",
-                status: "Measured",
-                pct: 100,
-                tone: NxTone::Ok,
-                aria_label: "0 bytes JS and WASM",
-            },
-            NxGauge {
-                value: "v1",
-                label: "DSSE Ed25519 Envelopes",
-                status: "Verified",
-                pct: 100,
-                tone: NxTone::Ok,
-                aria_label: "DSSE v1 Ed25519 verified envelopes",
-            },
-            NxGauge {
-                value: "4/4",
-                label: "Class Delegations",
-                status: "Isolated",
-                pct: 100,
-                tone: NxTone::Info,
-                aria_label: "Four isolated class key delegations",
-            },
-            NxGauge {
-                value: "2 MB",
-                label: "Max Snapshot Cap",
-                status: "Bounded",
-                pct: 100,
-                tone: NxTone::Accent,
-                aria_label: "Bounded 2 MiB maximum snapshot size",
-            },
-        ]);
-        let compare = render_compare(&NxCompare {
-            id: "hub-compare",
-            baseline_name: "Legacy Registry",
-            native_name: &format!("{name} Hub"),
-            rows: &[
-                NxCompareRow {
-                    metric: "Client JavaScript shipped",
-                    baseline_label: "Heavy SPA bundles",
-                    baseline_pct: 90,
-                    native_label: "0 B JS / 0 B WASM",
-                    native_pct: 5,
-                    delta: "-100%",
-                    tone: NxTone::Ok,
-                },
-                NxCompareRow {
-                    metric: "Offline cryptographic proof",
-                    baseline_label: "TLS-only trust",
-                    baseline_pct: 80,
-                    native_label: "TUF + DSSE v1 Ed25519",
-                    native_pct: 100,
-                    delta: "Airgap",
-                    tone: NxTone::Ok,
-                },
-                NxCompareRow {
-                    metric: "Ambient auth / cookies",
-                    baseline_label: "Trackers + tokens",
-                    baseline_pct: 85,
-                    native_label: "Zero cookies · none",
-                    native_pct: 5,
-                    delta: "Zero",
-                    tone: NxTone::Info,
-                },
-                NxCompareRow {
-                    metric: "Cross-class key blast radius",
-                    baseline_label: "Single shared key",
-                    baseline_pct: 95,
-                    native_label: "4 isolated role keys",
-                    native_pct: 25,
-                    delta: "4× scoped",
-                    tone: NxTone::Accent,
-                },
-            ],
-            evidence_summary: Some("Methodology: Protocol properties vs. measured static output"),
-            evidence_body: Some(
-                "0 B JS, 0 B WASM, zero cookies, strict CSP, and 4 isolated Ed25519 target delegations are verified on every SharbhDev/hub CI build.",
-            ),
-        });
-        let bento = render_bento(&[
-            NxBentoCard {
-                span: 4,
-                eyebrow: "Trust Anchor",
-                title: "root.json",
-                body: "Public Ed25519 keys for root, timestamp, snapshot, revocation, and four isolated target classes.",
-                foot: Some("GET /root.json"),
-                href: Some("/root.json"),
-                tone: Some(NxTone::Ok),
-            },
-            NxBentoCard {
-                span: 4,
-                eyebrow: "Signed Envelope",
-                title: "snapshot.json",
-                body: "Bounded (< 2 MiB) DSSE v1 Ed25519 catalog bundle verified offline by srx hub verify.",
-                foot: Some("GET /snapshot.json"),
-                href: Some("/snapshot.json"),
-                tone: Some(NxTone::Info),
-            },
-            NxBentoCard {
-                span: 4,
-                eyebrow: "Syndication",
-                title: "feed.xml",
-                body: "RFC 4287 Atom 1.0 signed catalog feed with exact install coordinates and SHA-256 digests.",
-                foot: Some("GET /feed.xml"),
-                href: Some("/feed.xml"),
-                tone: Some(NxTone::Accent),
-            },
-            NxBentoCard {
-                span: 6,
-                eyebrow: "Catalog UI",
-                title: "Browse Marketplace",
-                body: "Zero-JS instant facet filtering, theme swatches, verified source previews, and copyable install commands.",
-                foot: Some("Open marketplace/"),
-                href: Some("/marketplace/"),
-                tone: Some(NxTone::Ok),
-            },
-            NxBentoCard {
-                span: 6,
-                eyebrow: "Machine Index",
-                title: "llms.txt & index.json",
-                body: "Structured discovery index for airgapped tools, mirrors, and automated verification pipelines.",
-                foot: Some("GET /llms.txt"),
-                href: Some("/llms.txt"),
-                tone: Some(NxTone::Info),
-            },
-        ]);
-        let cta = render_island_cta(&NxIslandCta {
-            eyebrow: "Explore the Trinity",
-            title: &format!("Continue to {name} Marketplace or App"),
-            body: "Inspect verified packages visually in the zero-JS Marketplace or jump into the local companion workbench.",
-            primary_href: brand.market_url(),
-            primary_label: &format!("Open {name} Marketplace"),
-            secondary_href: Some(brand.app_url()),
-            secondary_label: Some(&format!("Open {name} App")),
-            badges: &[
-                NxBadge {
-                    label: "SignedManifest",
-                    tone: NxTone::Ok,
-                },
-                NxBadge {
-                    label: "0 B JS",
-                    tone: NxTone::Info,
-                },
-            ],
-        });
+    let truncation_note = if total_manifests > MAX_HUB_INLINE_ROWS {
         format!(
-            "<div class=\"nx-section\"><div class=\"section-head\"><div><h2>Cryptographic Trust Chain</h2><p>Every artifact binds back to pinned Ed25519 keys with isolated class delegations.</p></div></div>{flow}</div>\n\
-<div class=\"nx-section\"><div class=\"section-head\"><div><h2>Security Guarantees</h2><p>Verified invariants enforced on every Hub build and release.</p></div></div>{gauges}</div>\n\
-<div class=\"nx-section\"><div class=\"section-head\"><div><h2>Registry Architecture Comparison</h2><p>Static signed verification compared against ambient dynamic registries.</p></div></div>{compare}</div>\n\
-<div class=\"nx-section\"><div class=\"section-head\"><div><h2>Machine Endpoints</h2><p>Direct static artifacts for offline scripts, CI gates, and clients.</p></div></div>{bento}</div>\n\
-<div class=\"nx-section\">{cta}</div>"
+            "<p class=\"meta\">Showing {MAX_HUB_INLINE_ROWS} of {total_manifests} signed artifacts. Read <a href=\"/snapshot.json\">snapshot.json</a> or browse <a href=\"/marketplace/\">Marketplace shards</a> for all entries.</p>\n"
+        )
+    } else {
+        String::new()
+    };
+
+    let name = brand.display_name();
+    let brand_slug = brand.slug();
+    let css_href = format!("/{}", css_asset_filename_with_fonts(brand, font_css));
+    let expires_date = format_rfc3339_utc(snap_meta.expires_utc_secs);
+    let expires_day = expires_date.split('T').next().unwrap_or(&expires_date);
+    let meta_html = format!(
+        "<span class=\"meta-chip\">{total_manifests} signed</span>\
+<a class=\"meta-chip\" href=\"/root.json\">Root v{}</a>\
+<a class=\"meta-chip\" href=\"/snapshot.json\">Snap v{}</a>\
+<a class=\"meta-chip\" href=\"#verify\">CRL e{}</a>\
+<span class=\"meta-chip\" title=\"Expires {expires_date}\">Exp {expires_day}</span>",
+        root.version, snap_meta.version, rev_meta.epoch,
+    );
+    let controls_html = "<div class=\"catalog-endpoints\">\
+<a class=\"endpoint-chip\" href=\"/marketplace/\">Browse Cards</a>\
+<a class=\"endpoint-chip\" href=\"/snapshot.json\">snapshot.json</a>\
+<a class=\"endpoint-chip\" href=\"/root.json\">root.json</a>\
+<a class=\"endpoint-chip\" href=\"/index.json\">index.json</a>\
+<a class=\"endpoint-chip\" href=\"/llms.txt\">llms.txt</a>\
+<a class=\"endpoint-chip\" href=\"/feed.xml\">feed.xml</a>\
+</div>";
+    let catalog_bar = render_catalog_bar(
+        &format!("{name} Hub"),
+        "Signed artifact index verified offline against root.json and snapshot.json.",
+        &meta_html,
+        controls_html,
+    );
+
+    let faq = {
+        use crate::nx::{NxAccordionItem, render_accordion};
+        render_accordion(
+            "hub-faq",
+            &[
+                NxAccordionItem {
+                    question: "How do TUF roles and DSSE v1 envelopes protect this Hub?",
+                    answer: "Root, timestamp, snapshot, revocation, and class target delegations use separate Ed25519 keys so one key cannot forge another class.",
+                    open: false,
+                },
+                NxAccordionItem {
+                    question: "What does snapshot.json sign versus shards/*.json?",
+                    answer: "snapshot.json binds every manifest digest, CRL epoch, and display shard digest under DSSE v1. Clients verify each shard JSON against snapshot.json before display.",
+                    open: false,
+                },
+                NxAccordionItem {
+                    question: "When should I pass --allow-wasi-plugins?",
+                    answer: "Pass --allow-wasi-plugins to srx hub verify when a snapshot contains WASI plugin manifests with declared capability proofs.",
+                    open: false,
+                },
+            ],
         )
     };
-    let term_stage = render_terminal_stage(
-        &format!("srx hub verify · {}", brand.display_name()),
-        &[
-            ("tc-dim", "$ srx hub verify --snapshot snapshot.json"),
-            (
-                "tc-ok",
-                &format!(
-                    "OK: verified DSSE v1 Ed25519 root=v{} manifests={} js=0 wasm=0",
-                    root.version,
-                    snapshot.manifest_envelopes.len()
-                ),
-            ),
-            (
-                "tc-info",
-                &format!(
-                    "    origin={}  policy=AirgapLocal  epoch={}",
-                    brand.hub_url(),
-                    snapshot.generated_utc_secs
-                ),
-            ),
-        ],
-    );
+    let sync_cmd = format!("srx hub sync --brand {brand_slug} --egress-tier internet_relay");
     let body = format!(
-        "<section class=\"apple-hero\">\n\
-{hero_mark}\
-<div class=\"hero-badge hero-badge--ok\"><span class=\"beacon-dot\" aria-hidden=\"true\"></span> {} SIGNED ARTIFACT HUB &middot; DSSE v1 Ed25519</div>\n\
-<h1 class=\"gradient-text\">{name} Hub Catalog</h1>\n\
-<p class=\"lead\">Static, cryptographically signed artifact index verified offline against <code>root.json</code> and <code>snapshot.json</code>. Zero JavaScript, zero cookies, AirgapLocal by default.</p>\n\
-<div class=\"btn-row\">\
-<a class=\"btn btn-primary\" href=\"marketplace/\">Browse Marketplace {ICON_ARROW_RIGHT}</a>\
-<a class=\"btn\" href=\"{}\">{name} Marketplace</a>\
-<a class=\"btn\" href=\"{}\">{name} Website</a>\
-<a class=\"btn\" href=\"{}\">{name} App</a>\
-</div>\n\
-{term_stage}\
-</section>\n\
-<section class=\"telemetry-rail\" aria-label=\"Snapshot metrics\"><div class=\"rail-grid\">\
-<div class=\"rail-cell\"><span class=\"rail-num\">{}</span><span class=\"rail-lbl\">Signed Artifacts</span></div>\
-<div class=\"rail-cell\"><span class=\"rail-num\">v{}</span><span class=\"rail-lbl\">Schema</span></div>\
-<div class=\"rail-cell\"><span class=\"rail-num\">v{}</span><span class=\"rail-lbl\">TUF Root</span></div>\
-<div class=\"rail-cell\"><span class=\"rail-num\">0 B</span><span class=\"rail-lbl\">JS / WASM</span></div>\
-</div></section>\n\
-<div class=\"section-head\"><div><h2>Signed Artifacts</h2><p>Cryptographically verified entries committed in <code>snapshot.json</code>.</p></div></div>\n\
+        "{catalog_bar}\
+<h2 class=\"sr-only\">Signed Artifacts</h2>\n\
+{truncation_note}\
 <div class=\"table-scroll\"><table>\n<thead><tr><th>ID</th><th>Class</th><th>Version</th><th>License</th><th>SHA-256</th><th>Market</th></tr></thead>\n<tbody>\n{rows}</tbody>\n</table></div>\n\
-{hub_nx}",
-        name.to_ascii_uppercase(),
-        brand.market_url(),
-        brand.website_url(),
-        brand.app_url(),
-        snapshot.manifest_envelopes.len(),
-        snapshot.schema_version,
-        root.version,
+<section class=\"ops-section\" id=\"verify\">\n\
+<h2>Offline Verification &amp; CLI Quickstart</h2>\n\
+<p>Click any SHA-256 digest above to select all 64 characters. Verify bundles offline before you approve installs.</p>\n\
+<div class=\"ops-grid\">\n\
+<div class=\"ops-card\"><h3>Verify Snapshot</h3><pre class=\"card-cmd\"><code>srx hub verify --snapshot snapshot.json --root root.json</code></pre></div>\n\
+<div class=\"ops-card\"><h3>Sync Local Cache</h3><pre class=\"card-cmd\"><code>{}</code></pre></div>\n\
+</div>\n\
+</section>\n\
+<section class=\"ops-section\" id=\"faq\">\n\
+<h2>Verification FAQ</h2>\n\
+{faq}\n\
+</section>",
+        escape_html(&sync_cmd),
     );
     let title = format!("{name} Hub Catalog");
     let desc = format!(
-        "Signed DSSE v1 Ed25519 static catalog for {name} (Root v{}, {} artifacts, 0 B JS).",
-        root.version,
-        snapshot.manifest_envelopes.len()
+        "Signed DSSE v1 Ed25519 static catalog for {name} (Root v{}, Snapshot v{}, {total_manifests} artifacts, 0 B JS).",
+        root.version, snap_meta.version,
     );
     Ok(render_foundry_page(&FoundryPage {
         brand,

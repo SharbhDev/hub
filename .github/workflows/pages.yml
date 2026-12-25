@@ -219,7 +219,12 @@ jobs:
             done
             grep -q "default-src 'none'" "${out}/_headers"
             grep -q "font-src 'self'" "${out}/_headers"
+            grep -q "form-action 'none'" "${out}/_headers"
             grep -q "connect-src 'none'" "${out}/_headers"
+            if [ "$mode" != "app" ]; then
+              grep -q 'class="catalog-bar"' "${out}/index.html"
+              ! grep -q 'class="apple-hero"' "${out}/index.html"
+            fi
           done
 
       - name: Verify SharbhDev/catalog dry-run publish across all 8 Trinity origins
@@ -418,6 +423,13 @@ jobs:
                 https://market.*)
                   market_body=$(curl -fsSL "$url")
                   grep -q "pkg-card" <<< "$market_body"
+                  grep -q 'class="catalog-bar"' <<< "$market_body"
+                  ! grep -q 'class="apple-hero"' <<< "$market_body"
+                  ;;
+                https://hub.*)
+                  hub_body=$(curl -fsSL "$url")
+                  grep -q 'class="catalog-bar"' <<< "$hub_body"
+                  ! grep -q 'class="apple-hero"' <<< "$hub_body"
                   ;;
               esac
               case "$url" in
