@@ -73,6 +73,7 @@ pub(crate) fn is_unsafe_text(s: &str) -> bool {
                         | '\u{200B}'..='\u{200F}'
                         | '\u{2028}'..='\u{202E}'
                         | '\u{2060}'..='\u{206F}'
+                        | '\u{3164}'
                         | '\u{FEFF}'
                         | '\u{FFA0}'
                         | '\u{E0000}'..='\u{E007F}'
@@ -237,6 +238,11 @@ pub fn sign_dsse_envelope(
             detail: "unsafe DSSE payloadType".to_owned(),
         });
     }
+    if payload.is_empty() {
+        return Err(DsseError::InvalidEncoding {
+            detail: "DSSE payload must not be empty".to_owned(),
+        });
+    }
     if signers.is_empty() || signers.len() > MAX_DSSE_SIGNATURES {
         return Err(DsseError::SignatureInvalid {
             detail: format!("signer count must be 1..={MAX_DSSE_SIGNATURES}"),
@@ -283,6 +289,11 @@ pub fn verify_dsse_threshold(
     if envelope.signatures.is_empty() || envelope.signatures.len() > MAX_DSSE_SIGNATURES {
         return Err(DsseError::SignatureInvalid {
             detail: format!("signature count must be 1..={MAX_DSSE_SIGNATURES}"),
+        });
+    }
+    if delegation.key_ids.iter().any(|k| is_unsafe_text(k)) {
+        return Err(DsseError::SignatureInvalid {
+            detail: format!("unsafe delegation keyid for role '{role}'"),
         });
     }
     let allowed: BTreeSet<&str> = delegation.key_ids.iter().map(String::as_str).collect();
@@ -428,6 +439,46 @@ mod tests {
             &env,
             &keys,
             &del,
+            &BTreeSet::new(),
+            1024,
+        );
+        assert!(matches!(res, Err(DsseError::SignatureInvalid { .. })));
+    }
+
+    #[test]
+    fn rejects_empty_payload_hangul_filler_and_unsafe_delegation_keyids() {
+        let sk = SigningKey::from_bytes(&[13u8; 32]);
+        assert!(matches!(
+            sign_dsse_envelope("application/vnd.srx+json", b"", &[("k1", &sk)]),
+            Err(DsseError::InvalidEncoding { .. })
+        ));
+        assert!(matches!(
+            sign_dsse_envelope("application/vnd.srx\u{3164}+json", b"{}", &[("k1", &sk)]),
+            Err(DsseError::InvalidEncoding { .. })
+        ));
+
+        let pk_hex: String = sk
+            .verifying_key()
+            .to_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let env = match sign_dsse_envelope("application/vnd.srx+json", b"{}", &[("k1", &sk)]) {
+            Ok(e) => e,
+            Err(e) => panic!("sign failed: {e}"),
+        };
+        let mut keys = BTreeMap::new();
+        keys.insert("k1".to_owned(), pk_hex);
+        let bad_del = TufRoleDelegation {
+            threshold: 1,
+            key_ids: vec!["k1".to_owned(), "bad\u{3164}k".to_owned()],
+        };
+        let res = verify_dsse_threshold(
+            "root",
+            "application/vnd.srx+json",
+            &env,
+            &keys,
+            &bad_del,
             &BTreeSet::new(),
             1024,
         );
