@@ -57,17 +57,25 @@ pub enum DsseError {
 }
 
 pub(crate) fn is_unsafe_text(s: &str) -> bool {
-    s.is_empty()
+    s.trim().is_empty()
+        || s.trim() != s
         || s.chars().any(|c| {
             c == '\0'
                 || c.is_control()
                 || matches!(
                     c,
-                    '\u{061C}'
-                        | '\u{200E}'
-                        | '\u{200F}'
-                        | '\u{202A}'..='\u{202E}'
-                        | '\u{2066}'..='\u{2069}'
+                    '\u{00AD}'
+                        | '\u{034F}'
+                        | '\u{061C}'
+                        | '\u{115F}'..='\u{1160}'
+                        | '\u{17B4}'..='\u{17B5}'
+                        | '\u{180E}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{2028}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{FEFF}'
+                        | '\u{FFA0}'
+                        | '\u{E0000}'..='\u{E007F}'
                 )
         })
 }
@@ -224,6 +232,11 @@ pub fn sign_dsse_envelope(
     payload: &[u8],
     signers: &[(&str, &SigningKey)],
 ) -> Result<HubDsseEnvelope, DsseError> {
+    if is_unsafe_text(payload_type) {
+        return Err(DsseError::InvalidEncoding {
+            detail: "unsafe DSSE payloadType".to_owned(),
+        });
+    }
     if signers.is_empty() || signers.len() > MAX_DSSE_SIGNATURES {
         return Err(DsseError::SignatureInvalid {
             detail: format!("signer count must be 1..={MAX_DSSE_SIGNATURES}"),
@@ -272,12 +285,12 @@ pub fn verify_dsse_threshold(
             detail: format!("signature count must be 1..={MAX_DSSE_SIGNATURES}"),
         });
     }
-    if delegation.threshold == 0 || usize::from(delegation.threshold) > delegation.key_ids.len() {
+    let allowed: BTreeSet<&str> = delegation.key_ids.iter().map(String::as_str).collect();
+    if delegation.threshold == 0 || usize::from(delegation.threshold) > allowed.len() {
         return Err(DsseError::SignatureInvalid {
             detail: format!("invalid threshold for role '{role}'"),
         });
     }
-    let allowed: BTreeSet<&str> = delegation.key_ids.iter().map(String::as_str).collect();
     let payload_bytes = decode_base64_bounded(&envelope.payload, max_payload_bytes)?;
     let pae = dsse_pae(&envelope.payload_type, &payload_bytes);
 
@@ -314,6 +327,11 @@ pub fn verify_dsse_threshold(
         let vk = VerifyingKey::from_bytes(&pk_bytes).map_err(|e| DsseError::SignatureInvalid {
             detail: format!("invalid Ed25519 key '{}': {e}", entry.keyid),
         })?;
+        if vk.is_weak() {
+            return Err(DsseError::SignatureInvalid {
+                detail: format!("weak Ed25519 key '{}'", entry.keyid),
+            });
+        }
         let sig_bytes = decode_base64_bounded(&entry.sig, 64)?;
         let sig_arr: [u8; 64] = sig_bytes
             .try_into()
@@ -336,4 +354,83 @@ pub fn verify_dsse_threshold(
         });
     }
     Ok((payload_bytes, verified_key_ids))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unsafe_payload_type_and_invisible_keyids() {
+        let sk = SigningKey::from_bytes(&[3u8; 32]);
+        for bad in ["", "   ", " type", "type\u{200B}", "type\u{E0041}"] {
+            assert!(matches!(
+                sign_dsse_envelope(bad, b"ok", &[("k1", &sk)]),
+                Err(DsseError::InvalidEncoding { .. })
+            ));
+            assert!(matches!(
+                sign_dsse_envelope("application/vnd.srx+json", b"ok", &[(bad, &sk)]),
+                Err(DsseError::SignatureInvalid { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn rejects_duplicate_delegation_keyids_exceeding_unique_threshold() {
+        let sk = SigningKey::from_bytes(&[5u8; 32]);
+        let pk_hex: String = sk
+            .verifying_key()
+            .to_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let env = match sign_dsse_envelope("application/vnd.srx+json", b"{}", &[("k1", &sk)]) {
+            Ok(e) => e,
+            Err(e) => panic!("sign failed: {e}"),
+        };
+        let mut keys = BTreeMap::new();
+        keys.insert("k1".to_owned(), pk_hex);
+        let del = TufRoleDelegation {
+            threshold: 2,
+            key_ids: vec!["k1".to_owned(), "k1".to_owned()],
+        };
+        let res = verify_dsse_threshold(
+            "root",
+            "application/vnd.srx+json",
+            &env,
+            &keys,
+            &del,
+            &BTreeSet::new(),
+            1024,
+        );
+        assert!(matches!(res, Err(DsseError::SignatureInvalid { .. })));
+    }
+
+    #[test]
+    fn rejects_weak_ed25519_verifying_key() {
+        let sk = SigningKey::from_bytes(&[11u8; 32]);
+        let env = match sign_dsse_envelope("application/vnd.srx+json", b"{}", &[("weak", &sk)]) {
+            Ok(e) => e,
+            Err(e) => panic!("sign failed: {e}"),
+        };
+        let mut keys = BTreeMap::new();
+        keys.insert(
+            "weak".to_owned(),
+            "0100000000000000000000000000000000000000000000000000000000000000".to_owned(),
+        );
+        let del = TufRoleDelegation {
+            threshold: 1,
+            key_ids: vec!["weak".to_owned()],
+        };
+        let res = verify_dsse_threshold(
+            "root",
+            "application/vnd.srx+json",
+            &env,
+            &keys,
+            &del,
+            &BTreeSet::new(),
+            1024,
+        );
+        assert!(matches!(res, Err(DsseError::SignatureInvalid { .. })));
+    }
 }
