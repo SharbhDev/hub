@@ -5,10 +5,12 @@
 use crate::tuf::{HubError, sha256_hex_lower};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Hard budget ceiling for all emitted WOFF 1.0 files under `fonts/` (`1.5 MiB`).
 pub const MAX_WEBFONT_TOTAL_BYTES: u64 = 1_572_864;
@@ -66,8 +68,138 @@ fn read_u32_be(data: &[u8], off: usize) -> Result<u32, HubError> {
     Ok(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
-fn align4(n: usize) -> usize {
-    (n + 3) & !3
+fn checked_align4(n: usize) -> Result<usize, HubError> {
+    n.checked_add(3)
+        .map(|v| v & !3)
+        .ok_or_else(|| invalid("WOFF alignment length overflow."))
+}
+
+static ATOMIC_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), HubError> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(invalid(format!(
+                    "webfont directory '{}' must be a regular non-symlink directory",
+                    dir.display()
+                )));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(dir).map_err(|e| invalid(format!("mkdir '{}': {e}", dir.display())))
+        }
+        Err(err) => Err(invalid(format!("stat '{}': {err}", dir.display()))),
+    }
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), HubError> {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(invalid(format!(
+            "refusing to overwrite non-regular or symlink webfont target '{}'",
+            path.display()
+        )));
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid(format!("webfont path '{}' has no parent", path.display())))?;
+    let file_name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
+        invalid(format!(
+            "webfont path '{}' has invalid filename",
+            path.display()
+        ))
+    })?;
+    let seq = ATOMIC_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.tmp-{}-{seq}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+        opts.mode(0o644);
+    }
+    let mut file = opts
+        .open(&tmp_path)
+        .map_err(|e| invalid(format!("create temp '{}': {e}", tmp_path.display())))?;
+    if let Err(err) = file.write_all(bytes) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(invalid(format!("write '{}': {err}", path.display())));
+    }
+    drop(file);
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(invalid(format!("rename '{}': {err}", path.display())));
+    }
+    Ok(())
 }
 
 fn read_regular_bytes_capped(path: &Path, cap: u64) -> Result<Vec<u8>, HubError> {
@@ -79,8 +211,35 @@ fn read_regular_bytes_capped(path: &Path, cap: u64) -> Result<Vec<u8>, HubError>
             path.display()
         )));
     }
-    let file =
-        fs::File::open(path).map_err(|e| invalid(format!("open '{}': {e}", path.display())))?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| invalid(format!("open '{}': {e}", path.display())))?;
+    let file_meta = file
+        .metadata()
+        .map_err(|e| invalid(format!("fstat '{}': {e}", path.display())))?;
+    if !file_meta.file_type().is_file() {
+        return Err(invalid(format!(
+            "webfont input '{}' changed to non-regular file during open",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if (file_meta.dev(), file_meta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(invalid(format!(
+                "webfont input '{}' changed identity during open",
+                path.display()
+            )));
+        }
+    }
     let mut buf = Vec::new();
     file.take(cap.saturating_add(1))
         .read_to_end(&mut buf)
@@ -134,6 +293,12 @@ pub fn encode_ttf_to_woff1(ttf: &[u8]) -> Result<Vec<u8>, HubError> {
         let checksum = read_u32_be(ttf, base + 4)?;
         let offset = read_u32_be(ttf, base + 8)? as usize;
         let length = read_u32_be(ttf, base + 12)? as usize;
+        if offset < dir_end {
+            return Err(invalid(format!(
+                "SFNT table `{}` overlaps offset table or directory.",
+                String::from_utf8_lossy(&tag)
+            )));
+        }
         let end = offset
             .checked_add(length)
             .ok_or_else(|| invalid("SFNT table range overflow."))?;
@@ -150,13 +315,17 @@ pub fn encode_ttf_to_woff1(ttf: &[u8]) -> Result<Vec<u8>, HubError> {
         });
     }
     tables.sort_by_key(|t| t.tag);
+    if tables.windows(2).any(|w| w[0].tag == w[1].tag) {
+        return Err(invalid("SFNT table directory contains duplicate tags."));
+    }
 
     let mut total_sfnt_size = dir_end;
     let mut payloads: Vec<(&SfntTableEntry<'_>, Vec<u8>)> = Vec::with_capacity(num_tables);
     for entry in &tables {
         let orig_len = entry.raw.len();
+        let aligned_orig = checked_align4(orig_len)?;
         total_sfnt_size = total_sfnt_size
-            .checked_add(align4(orig_len))
+            .checked_add(aligned_orig)
             .ok_or_else(|| invalid("WOFF totalSfntSize overflow."))?;
         let mut enc = ZlibEncoder::new(Vec::new(), Compression::best());
         enc.write_all(entry.raw)
@@ -190,7 +359,7 @@ pub fn encode_ttf_to_woff1(ttf: &[u8]) -> Result<Vec<u8>, HubError> {
         dir_bytes.extend_from_slice(&orig_u32.to_be_bytes());
         dir_bytes.extend_from_slice(&entry.checksum.to_be_bytes());
         data_bytes.extend_from_slice(stored);
-        let pad = align4(comp_len) - comp_len;
+        let pad = checked_align4(comp_len)? - comp_len;
         if pad > 0 {
             data_bytes.resize(data_bytes.len() + pad, 0);
         }
@@ -227,16 +396,84 @@ pub fn encode_ttf_to_woff1(ttf: &[u8]) -> Result<Vec<u8>, HubError> {
 }
 
 fn validate_single_subset_filename(name: &str) -> Result<(), HubError> {
+    let stem = name.strip_suffix(".ttf").unwrap_or("");
     if name.is_empty()
         || name.len() > 128
-        || !name.ends_with(".ttf")
-        || name.contains('/')
-        || name.contains('\\')
+        || stem.is_empty()
+        || name.starts_with('.')
         || name.contains("..")
-        || name.contains('\0')
-        || name.chars().any(char::is_control)
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
     {
         return Err(invalid(format!("Unsafe webfont subset filename '{name}'.")));
+    }
+    Ok(())
+}
+
+fn validate_css_font_family(family: &str) -> Result<(), HubError> {
+    if family.is_empty()
+        || family.len() > 128
+        || family.trim() != family
+        || !family
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-' | b'_'))
+    {
+        return Err(invalid(format!("Unsafe CSS font-family '{family}'.")));
+    }
+    Ok(())
+}
+
+fn parse_unicode_hex_point(hex: &str) -> Option<u32> {
+    if hex.is_empty() || hex.len() > 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let val = u32::from_str_radix(hex, 16).ok()?;
+    (val <= 0x10_FFFF).then_some(val)
+}
+
+fn validate_css_unicode_range(range: &str) -> Result<(), HubError> {
+    if range.is_empty() || range.len() > 1_024 || range.trim() != range {
+        return Err(invalid(format!("Invalid CSS unicode-range '{range}'.")));
+    }
+    for raw_tok in range.split(',') {
+        let tok = raw_tok.trim();
+        let body = tok
+            .strip_prefix("U+")
+            .or_else(|| tok.strip_prefix("u+"))
+            .ok_or_else(|| invalid(format!("Invalid CSS unicode-range token '{tok}'.")))?;
+        if body.is_empty() || body.len() > 13 {
+            return Err(invalid(format!("Invalid CSS unicode-range token '{tok}'.")));
+        }
+        if let Some((start_hex, end_hex)) = body.split_once('-') {
+            let Some(start) = parse_unicode_hex_point(start_hex) else {
+                return Err(invalid(format!("Invalid CSS unicode-range start '{tok}'.")));
+            };
+            let Some(end) = parse_unicode_hex_point(end_hex) else {
+                return Err(invalid(format!("Invalid CSS unicode-range end '{tok}'.")));
+            };
+            if start > end {
+                return Err(invalid(format!(
+                    "Inverted CSS unicode-range bounds '{tok}'."
+                )));
+            }
+        } else if body.contains('?') {
+            if body.len() > 6 {
+                return Err(invalid(format!(
+                    "Invalid CSS unicode-range wildcard '{tok}'."
+                )));
+            }
+            let prefix = body.trim_end_matches('?');
+            if prefix.contains('?') || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(invalid(format!(
+                    "Invalid CSS unicode-range wildcard '{tok}'."
+                )));
+            }
+        } else if parse_unicode_hex_point(body).is_none() {
+            return Err(invalid(format!(
+                "Invalid CSS unicode-range codepoint '{tok}'."
+            )));
+        }
     }
     Ok(())
 }
@@ -271,9 +508,15 @@ fn parse_web_manifest(text: &str) -> Result<Vec<ManifestSubsetEntry>, HubError> 
         let fam = family
             .take()
             .ok_or_else(|| invalid(format!("'{fname}' missing family.")))?;
+        validate_css_font_family(&fam)?;
         let wt = weight
             .take()
             .ok_or_else(|| invalid(format!("'{fname}' missing weight.")))?;
+        if !(1..=1000).contains(&wt) {
+            return Err(invalid(format!(
+                "'{fname}' has out-of-range CSS font-weight {wt}."
+            )));
+        }
         let st = style
             .take()
             .ok_or_else(|| invalid(format!("'{fname}' missing style.")))?;
@@ -285,6 +528,7 @@ fn parse_web_manifest(text: &str) -> Result<Vec<ManifestSubsetEntry>, HubError> 
         let ur = range
             .take()
             .ok_or_else(|| invalid(format!("'{fname}' missing unicode_range.")))?;
+        validate_css_unicode_range(&ur)?;
         let sh = sha
             .take()
             .ok_or_else(|| invalid(format!("'{fname}' missing sha256.")))?;
@@ -349,6 +593,15 @@ fn parse_web_manifest(text: &str) -> Result<Vec<ManifestSubsetEntry>, HubError> 
             "web-manifest.toml contains zero [[subset]] entries.",
         ));
     }
+    let mut seen_filenames = BTreeSet::new();
+    for entry in &entries {
+        if !seen_filenames.insert(entry.filename.as_str()) {
+            return Err(invalid(format!(
+                "web-manifest.toml contains duplicate subset filename '{}'.",
+                entry.filename
+            )));
+        }
+    }
     Ok(entries)
 }
 
@@ -370,9 +623,9 @@ pub fn stage_webfonts(
     let manifest_text = read_regular_utf8_capped(&manifest_path, MAX_MANIFEST_BYTES)?;
     let entries = parse_web_manifest(&manifest_text)?;
 
+    ensure_safe_dir_nofollow(out_dir)?;
     let out_fonts_dir = out_dir.join("fonts");
-    fs::create_dir_all(&out_fonts_dir)
-        .map_err(|e| invalid(format!("mkdir '{}': {e}", out_fonts_dir.display())))?;
+    ensure_safe_dir_nofollow(&out_fonts_dir)?;
 
     let mut emitted = Vec::with_capacity(entries.len());
     let mut css = String::from("/* --- Self-hosted Apache-2.0 WOFF 1.0 webfonts --- */\n");
@@ -389,19 +642,19 @@ pub fn stage_webfonts(
             )));
         }
         let woff = encode_ttf_to_woff1(&ttf)?;
-        let hash8 = &sha256_hex_lower(&woff)[..8];
-        let stem = e.filename.trim_end_matches(".ttf");
-        let out_name = format!("{stem}-{hash8}.woff");
-        let out_path = out_fonts_dir.join(&out_name);
-        fs::write(&out_path, &woff)
-            .map_err(|err| invalid(format!("write '{}': {err}", out_path.display())))?;
-
-        total_woff_bytes = total_woff_bytes.saturating_add(woff.len() as u64);
+        total_woff_bytes = total_woff_bytes
+            .checked_add(woff.len() as u64)
+            .ok_or_else(|| invalid("Emitted fonts/ total size overflow."))?;
         if total_woff_bytes > MAX_WEBFONT_TOTAL_BYTES {
             return Err(invalid(format!(
                 "Emitted fonts/ size {total_woff_bytes} B exceeds {MAX_WEBFONT_TOTAL_BYTES} B cap."
             )));
         }
+        let hash8 = &sha256_hex_lower(&woff)[..8];
+        let stem = e.filename.trim_end_matches(".ttf");
+        let out_name = format!("{stem}-{hash8}.woff");
+        let out_path = out_fonts_dir.join(&out_name);
+        write_atomic_nofollow(&out_path, &woff)?;
 
         let _ = writeln!(
             css,
@@ -543,6 +796,90 @@ mod tests {
         assert!(css.contains("src: url('/fonts/SharbhMonoNerdFont-Regular-latin-"));
         assert!(css.contains("format('woff')"));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_manifest_rejects_css_injection_bad_weight_and_duplicate_filenames() {
+        let sha = "a".repeat(64);
+        let bad_family = format!(
+            "[[subset]]\nfilename = \"a.ttf\"\nfamily = \"Foo\\\"; }} body {{ color: red; }} /*\"\nweight = 400\nstyle = \"normal\"\nunicode_range = \"U+0020-007E\"\nsha256 = \"{sha}\"\n"
+        );
+        assert!(parse_web_manifest(&bad_family).is_err());
+
+        let bad_range = format!(
+            "[[subset]]\nfilename = \"a.ttf\"\nfamily = \"Test\"\nweight = 400\nstyle = \"normal\"\nunicode_range = \"U+0020; }} @import url(https://evil.example);\"\nsha256 = \"{sha}\"\n"
+        );
+        assert!(parse_web_manifest(&bad_range).is_err());
+
+        let inverted_range = format!(
+            "[[subset]]\nfilename = \"a.ttf\"\nfamily = \"Test\"\nweight = 400\nstyle = \"normal\"\nunicode_range = \"U+007E-0020\"\nsha256 = \"{sha}\"\n"
+        );
+        assert!(parse_web_manifest(&inverted_range).is_err());
+
+        let css_breakout_filename = format!(
+            "[[subset]]\nfilename = \"a')b.ttf\"\nfamily = \"Test\"\nweight = 400\nstyle = \"normal\"\nunicode_range = \"U+0020-007E\"\nsha256 = \"{sha}\"\n"
+        );
+        assert!(parse_web_manifest(&css_breakout_filename).is_err());
+
+        let zero_weight = format!(
+            "[[subset]]\nfilename = \"a.ttf\"\nfamily = \"Test\"\nweight = 0\nstyle = \"normal\"\nunicode_range = \"U+0020-007E\"\nsha256 = \"{sha}\"\n"
+        );
+        assert!(parse_web_manifest(&zero_weight).is_err());
+
+        let dup_filename = format!(
+            "[[subset]]\nfilename = \"a.ttf\"\nfamily = \"Test\"\nweight = 400\nstyle = \"normal\"\nunicode_range = \"U+0020-007E\"\nsha256 = \"{sha}\"\n[[subset]]\nfilename = \"a.ttf\"\nfamily = \"Test\"\nweight = 700\nstyle = \"normal\"\nunicode_range = \"U+0020-007E\"\nsha256 = \"{sha}\"\n"
+        );
+        assert!(parse_web_manifest(&dup_filename).is_err());
+
+        let wildcard_and_multi = format!(
+            "[[subset]]\nfilename = \"a.ttf\"\nfamily = \"Sharbh Mono Nerd Font\"\nweight = 400\nstyle = \"normal\"\nunicode_range = \"U+0020-007E, U+00??, U+2500\"\nsha256 = \"{sha}\"\n"
+        );
+        assert!(parse_web_manifest(&wildcard_and_multi).is_ok());
+    }
+
+    #[test]
+    fn encode_ttf_rejects_duplicate_tags_and_directory_overlap() {
+        let mut dup_sfnt = minimal_sfnt();
+        // Overwrite second table tag `name` (at offset 12 + 16 = 28) with `head`.
+        dup_sfnt[28..32].copy_from_slice(b"head");
+        assert!(encode_ttf_to_woff1(&dup_sfnt).is_err());
+
+        let mut overlap_sfnt = minimal_sfnt();
+        // Set first table offset (at 12 + 8 = 20) to 4 (inside offset table).
+        overlap_sfnt[20..24].copy_from_slice(&4u32.to_be_bytes());
+        assert!(encode_ttf_to_woff1(&overlap_sfnt).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage_webfonts_rejects_symlink_output_dir() {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!(
+            "srx_hub_webfont_symlink_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let fonts_dir = dir.join("fonts-in");
+        let out_dir = dir.join("dist");
+        let target_dir = dir.join("outside");
+        fs::create_dir_all(&fonts_dir).unwrap_or_else(|e| panic!("mkdir fonts-in: {e}"));
+        fs::create_dir_all(&out_dir).unwrap_or_else(|e| panic!("mkdir dist: {e}"));
+        fs::create_dir_all(&target_dir).unwrap_or_else(|e| panic!("mkdir outside: {e}"));
+
+        let sfnt = minimal_sfnt();
+        let sha = sha256_hex_lower(&sfnt);
+        fs::write(fonts_dir.join("test.ttf"), &sfnt).unwrap_or_else(|e| panic!("write ttf: {e}"));
+        let manifest = format!(
+            "[[subset]]\nfilename = \"test.ttf\"\nfamily = \"Sharbh Mono Nerd Font\"\nweight = 400\nstyle = \"normal\"\nunicode_range = \"U+0020-007E\"\nsha256 = \"{sha}\"\n"
+        );
+        fs::write(fonts_dir.join("web-manifest.toml"), manifest)
+            .unwrap_or_else(|e| panic!("write manifest: {e}"));
+        symlink(&target_dir, out_dir.join("fonts"))
+            .unwrap_or_else(|e| panic!("symlink out/fonts: {e}"));
+
+        assert!(stage_webfonts(&fonts_dir, &out_dir).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }
