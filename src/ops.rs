@@ -36,7 +36,12 @@ const MAX_CATALOG_JSON_BYTES: usize = 16 * 1024 * 1024;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const UNIX_O_NOFOLLOW: i32 = 0x10000;
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
 const UNIX_O_NOFOLLOW: i32 = 0x20000;
 #[cfg(any(
     target_os = "macos",
@@ -481,10 +486,17 @@ pub fn generate_signing_key_file(
     force: bool,
 ) -> Result<(PathBuf, String), HubOpsError> {
     validate_key_id(key_id)?;
+    check_ancestors_no_symlink(keys_dir)?;
     if let Ok(meta) = fs::symlink_metadata(keys_dir) {
         if meta.file_type().is_symlink() {
             return Err(HubOpsError::SymlinkRejected {
                 path: keys_dir.display().to_string(),
+            });
+        }
+        if !meta.file_type().is_dir() {
+            return Err(HubOpsError::Io {
+                path: keys_dir.display().to_string(),
+                detail: "keys_dir must be a directory".to_owned(),
             });
         }
     } else {
@@ -522,6 +534,11 @@ pub fn generate_signing_key_file(
     getrandom::fill(&mut *seed).map_err(|e| HubOpsError::EntropyFailed {
         detail: e.to_string(),
     })?;
+    if seed.iter().all(|&b| b == 0) {
+        return Err(HubOpsError::EntropyFailed {
+            detail: "CSPRNG returned all-zero key seed".to_owned(),
+        });
+    }
     let mut hex_line = Zeroizing::new(encode_hex_lower(&*seed));
     hex_line.push('\n');
 
@@ -573,15 +590,57 @@ pub fn load_signing_key_file(path: &Path) -> Result<SigningKey, HubOpsError> {
         })?;
         *slot = (hi << 4) | lo;
     }
+    if seed.iter().all(|&b| b == 0) {
+        return Err(HubOpsError::InvalidKeySeed {
+            path: path.display().to_string(),
+        });
+    }
     Ok(SigningKey::from_bytes(&seed))
+}
+
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn check_ancestors_no_symlink(path: &Path) -> Result<(), HubOpsError> {
+    for ancestor in path.ancestors() {
+        if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+            continue;
+        }
+        if let Ok(meta) = fs::symlink_metadata(ancestor) {
+            if meta.file_type().is_symlink() {
+                return Err(HubOpsError::SymlinkRejected {
+                    path: ancestor.display().to_string(),
+                });
+            }
+            if !meta.file_type().is_dir() {
+                return Err(HubOpsError::Io {
+                    path: ancestor.display().to_string(),
+                    detail: "ancestor path must be a regular directory".to_owned(),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_key_id(key_id: &str) -> Result<(), HubOpsError> {
     if key_id.is_empty()
-        || key_id.contains(['/', '\\', '\0'])
-        || key_id == "."
-        || key_id == ".."
+        || key_id.len() > 128
+        || key_id.starts_with('.')
+        || key_id.ends_with('.')
         || key_id.contains("..")
+        || !key_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     {
         return Err(HubOpsError::Parse {
             detail: format!("unsafe key_id '{key_id}'"),
@@ -1312,4 +1371,46 @@ pub fn verify_catalog_artifacts(
         listings_checked: spec.listings.len(),
         classes,
     })
+}
+
+#[cfg(test)]
+mod ops_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn ops_rejects_bad_key_ids_all_zero_seed_and_symlink_ancestors() {
+        for bad in ["", ".hidden", "a..b", "bad key", "bad\u{202E}id", "a/b"] {
+            assert!(validate_key_id(bad).is_err(), "expected reject for {bad:?}");
+        }
+        assert!(validate_key_id("root-1").is_ok());
+
+        let base = std::env::temp_dir().join(format!("srx-hub-ops-sec-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::create_dir_all(&base);
+
+        let zero_key = base.join("zero.key");
+        let _ = fs::write(&zero_key, format!("{}\n", "0".repeat(64)));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&zero_key, fs::Permissions::from_mode(0o600));
+        }
+        assert!(matches!(
+            load_signing_key_file(&zero_key),
+            Err(HubOpsError::InvalidKeySeed { .. })
+        ));
+
+        #[cfg(unix)]
+        {
+            let real = base.join("real");
+            let link = base.join("link");
+            let _ = fs::create_dir_all(&real);
+            let _ = std::os::unix::fs::symlink(&real, &link);
+            assert!(matches!(
+                generate_signing_key_file(&link.join("nested"), "root-1", false),
+                Err(HubOpsError::SymlinkRejected { .. })
+            ));
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
 }
