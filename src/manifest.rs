@@ -49,6 +49,7 @@ fn is_public_ipv4(ip: Ipv4Addr) -> bool {
         && !ip.is_documentation()
         && !ip.is_unspecified()
         && !ip.is_multicast()
+        && o[0] != 0
         && !(o[0] == 100 && (o[1] & 0xc0) == 64)
         && !(o[0] == 192 && o[1] == 0 && o[2] == 0)
         && !(o[0] == 198 && (o[1] == 18 || o[1] == 19))
@@ -60,12 +61,18 @@ fn is_public_ipv6(ip: Ipv6Addr) -> bool {
         return is_public_ipv4(v4);
     }
     let s = ip.segments();
+    let is_ipv4_compat = s[..6] == [0; 6];
+    let is_nat64_well_known = s[..6] == [0x0064, 0xff9b, 0, 0, 0, 0];
+    let is_nat64_local = s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001;
     let is_ula = (s[0] & 0xfe00) == 0xfc00;
     let is_link_local = (s[0] & 0xffc0) == 0xfe80;
     let is_doc = s[0] == 0x2001 && s[1] == 0x0db8;
     !ip.is_loopback()
         && !ip.is_unspecified()
         && !ip.is_multicast()
+        && !is_ipv4_compat
+        && !is_nat64_well_known
+        && !is_nat64_local
         && !is_ula
         && !is_link_local
         && !is_doc
@@ -82,7 +89,8 @@ fn is_public_host(host: &str) -> bool {
     !(lower == "localhost"
         || lower.ends_with(".localhost")
         || lower.ends_with(".local")
-        || lower.ends_with(".internal"))
+        || lower.ends_with(".internal")
+        || lower.ends_with(".home.arpa"))
 }
 
 fn has_path_traversal(path_only: &str) -> bool {
@@ -94,18 +102,29 @@ fn has_path_traversal(path_only: &str) -> bool {
 }
 
 fn is_valid_hostname(host: &str) -> bool {
-    !host.is_empty()
-        && host.len() <= 253
-        && !host.ends_with('.')
-        && host.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-        })
+    if host.is_empty() || host.len() > 253 || host.ends_with('.') {
+        return false;
+    }
+    if host.parse::<Ipv4Addr>().is_ok() {
+        return true;
+    }
+    let mut last_label = "";
+    for label in host.split('.') {
+        if label.is_empty()
+            || label.len() > 63
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || label.starts_with('-')
+            || label.ends_with('-')
+        {
+            return false;
+        }
+        last_label = label;
+    }
+    // Reject all-numeric final labels (blocks shorthand/octal/hex IPv4 like 127.1, 0177.0.0.1,
+    // 169.254.43518, and 0x7f.0.0.1 per RFC 3696 / WHATWG URL host parsing).
+    !last_label.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Returns the lowercase host of a strict `https://` mirror URL, or the reason it is rejected.
@@ -203,6 +222,21 @@ pub fn validate_manifest_contents(manifest: &HubManifest) -> Result<(), HubError
             "version is empty or contains unsafe characters".to_owned(),
         ));
     }
+    if has_unsafe_text(&manifest.license_spdx) {
+        return Err(invalid(
+            "license_spdx is empty or contains unsafe characters".to_owned(),
+        ));
+    }
+    if let Some(ref tmpl) = manifest.canonical_chat_template
+        && (tmpl.is_empty()
+            || tmpl.chars().any(|c| {
+                (c.is_control() && !matches!(c, '\n' | '\r' | '\t')) || is_invisible_format(c)
+            }))
+    {
+        return Err(invalid(
+            "canonical_chat_template is empty or contains control/invisible characters".to_owned(),
+        ));
+    }
     if !is_valid_sha256_lower(&manifest.sha256) {
         return Err(invalid(format!("invalid sha256 '{}'", manifest.sha256)));
     }
@@ -232,7 +266,18 @@ pub fn validate_manifest_contents(manifest: &HubManifest) -> Result<(), HubError
         }
         let host = https_mirror_host(&mirror.url)
             .map_err(|detail| invalid(format!("invalid mirror URL '{}': {detail}", mirror.url)))?;
-        if !seen_urls.insert(mirror.url.as_str()) {
+        let canonical_url = mirror
+            .url
+            .strip_prefix("https://")
+            .map(|rest| {
+                let (auth, tail) = match rest.find(['/', '?', '#']) {
+                    Some(idx) => rest.split_at(idx),
+                    None => (rest, ""),
+                };
+                format!("https://{}{tail}", auth.to_ascii_lowercase())
+            })
+            .unwrap_or_else(|| mirror.url.clone());
+        if !seen_urls.insert(canonical_url) {
             return Err(invalid(format!("duplicate mirror URL '{}'", mirror.url)));
         }
         if is_weight {
@@ -380,5 +425,49 @@ mod tests {
         let mut with_chunk_hashes = sample_theme_manifest();
         with_chunk_hashes.chunk_sha256s = vec![sha256_hex_lower(b"chunk0")];
         assert!(validate_manifest_contents(&with_chunk_hashes).is_err());
+
+        let mut dup_case = sample_theme_manifest();
+        dup_case.mirrors.push(MirrorLocator {
+            url: "https://HUB.SHARBH.DEV/objects/themes/demo.toml".to_owned(),
+            commit_oid: None,
+            provider: "r2-dup".to_owned(),
+        });
+        assert!(validate_manifest_contents(&dup_case).is_err());
+    }
+
+    #[test]
+    fn rejects_shorthand_ipv4_nat64_zero_net_and_unsafe_license_spdx() {
+        for bad_url in [
+            "https://0.1.2.3/objects/a.toml",
+            "https://127.1/objects/a.toml",
+            "https://127.0.1/objects/a.toml",
+            "https://0177.0.0.1/objects/a.toml",
+            "https://0x7f.0.0.1/objects/a.toml",
+            "https://169.254.43518/latest/meta-data",
+            "https://[64:ff9b::127.0.0.1]/objects/a.toml",
+            "https://[64:ff9b:1::169.254.169.254]/objects/a.toml",
+            "https://[::127.0.0.1]/objects/a.toml",
+            "https://nas.home.arpa/objects/a.toml",
+        ] {
+            let mut m = sample_theme_manifest();
+            m.mirrors[0].url = bad_url.to_owned();
+            assert!(
+                validate_manifest_contents(&m).is_err(),
+                "expected reject for SSRF mirror URL {bad_url:?}"
+            );
+        }
+
+        for bad_lic in ["", "   ", "MIT\r\n", "MIT\u{202E}", "MIT\u{3164}"] {
+            let mut m = sample_theme_manifest();
+            m.license_spdx = bad_lic.to_owned();
+            assert!(
+                validate_manifest_contents(&m).is_err(),
+                "expected reject for license_spdx {bad_lic:?}"
+            );
+        }
+
+        let mut bad_tmpl = sample_theme_manifest();
+        bad_tmpl.canonical_chat_template = Some("hi\u{202E}there".to_owned());
+        assert!(validate_manifest_contents(&bad_tmpl).is_err());
     }
 }
