@@ -6,22 +6,28 @@ use crate::tuf::{
     HUB_MAX_SNAPSHOT_BYTES, HubError, HubManifest, StaticHubSnapshot, TufRootMetadata,
 };
 use crate::ui::{
-    FoundryPage, ICON_ARROW_RIGHT, brand_favicon_svg, brand_mark_img, css_asset_filename,
-    escape_html, render_foundry_css, render_foundry_page, render_terminal_stage,
+    FoundryPage, ICON_ARROW_RIGHT, brand_favicon_svg, brand_mark_img,
+    css_asset_filename_with_fonts, escape_html, render_foundry_css_with_fonts, render_foundry_page,
+    render_terminal_stage,
 };
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
 
-/// Strict Cloudflare Pages `_headers` enforcing `0 B JS`, `style-src 'self'`, `connect-src 'none'`, and caching.
-pub const HUB_PAGES_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: DENY\n  Referrer-Policy: no-referrer\n\n/index.html\n  Cache-Control: public, max-age=60, must-revalidate\n\n/marketplace/*\n  Cache-Control: public, max-age=60, must-revalidate\n\n/shards/*\n  Cache-Control: public, max-age=60, must-revalidate\n\n/style.css\n  Cache-Control: public, max-age=3600, must-revalidate\n\n/style-*.css\n  Cache-Control: public, max-age=31536000, immutable\n\n/mark.svg\n  Cache-Control: public, max-age=86400, must-revalidate\n\n/feed.xml\n  Cache-Control: public, max-age=300, must-revalidate\n\n/snapshot.json\n  Cache-Control: public, max-age=60, must-revalidate\n\n/root.json\n  Cache-Control: public, max-age=300, must-revalidate\n\n/objects/*\n  Cache-Control: public, max-age=31536000, immutable\n";
+/// Strict Cloudflare Pages `_headers` enforcing `0 B JS`, `style-src 'self'`, `font-src 'self'`, `connect-src 'none'`, and caching.
+pub const HUB_PAGES_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: DENY\n  Referrer-Policy: no-referrer\n\n/index.html\n  Cache-Control: public, max-age=60, must-revalidate\n\n/marketplace/*\n  Cache-Control: public, max-age=60, must-revalidate\n\n/shards/*\n  Cache-Control: public, max-age=60, must-revalidate\n\n/style.css\n  Cache-Control: public, max-age=3600, must-revalidate\n\n/style-*.css\n  Cache-Control: public, max-age=31536000, immutable\n\n/fonts/*\n  Cache-Control: public, max-age=31536000, immutable\n  Content-Type: font/woff\n\n/mark.svg\n  Cache-Control: public, max-age=86400, must-revalidate\n\n/feed.xml\n  Cache-Control: public, max-age=300, must-revalidate\n\n/snapshot.json\n  Cache-Control: public, max-age=60, must-revalidate\n\n/root.json\n  Cache-Control: public, max-age=300, must-revalidate\n\n/objects/*\n  Cache-Control: public, max-age=31536000, immutable\n";
 
 /// Compact accessible stylesheet with zero external fonts, images, or URLs.
 pub const HUB_STATIC_CSS: &str = ":root{color-scheme:light dark;font-family:system-ui,-apple-system,sans-serif;line-height:1.5}body{margin:2rem auto;max-width:72rem;padding:0 1rem}h1,h2{line-height:1.2}code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9rem}table{border-collapse:collapse;width:100%;margin-top:1rem}th,td{border:1px solid #8886;padding:.5rem;text-align:left;vertical-align:top;word-break:break-word}th{background:#8882}.meta{opacity:.8;font-size:.95rem}.nav,.pager{display:flex;gap:.75rem;align-items:center;flex-wrap:wrap;margin:1rem 0}.badge{display:inline-block;border:1px solid #8886;border-radius:999px;padding:.1rem .5rem;font-size:.78rem;font-weight:600}.badge-ok{border-color:#2e9e5b;color:#2e9e5b}.badge-warn{border-color:#c98a1c;color:#c98a1c}.badge-bad{border-color:#cc3b3b;color:#cc3b3b}details.listing{border:1px solid #8886;border-radius:.5rem;padding:.65rem .9rem;margin:.75rem 0}details.listing:target{border-color:#c98a1c;outline:2px solid #c98a1c66}details.listing summary{cursor:pointer;list-style:none}details.listing summary .anchor{text-decoration:none;opacity:.6;margin-right:.35rem}.meta-grid{display:grid;grid-template-columns:max-content 1fr;gap:.25rem .9rem;margin:.6rem 0}.meta-grid dt{font-weight:600;opacity:.85}.meta-grid dd{margin:0;word-break:break-word}\n";
 
 /// Renders the full Foundry design-system CSS for the selected Trinity brand (`0` external URLs).
 pub fn render_static_css(brand: HubBrand) -> String {
-    render_foundry_css(brand)
+    render_static_css_with_fonts(brand, "")
+}
+
+/// Renders the full Foundry design-system CSS with optional self-hosted `@font-face` rules.
+pub fn render_static_css_with_fonts(brand: HubBrand, font_css: &str) -> String {
+    render_foundry_css_with_fonts(brand, font_css)
 }
 
 #[derive(Debug, Serialize)]
@@ -47,6 +53,15 @@ pub fn render_branded_hub_html(
     snapshot: &StaticHubSnapshot,
     brand: HubBrand,
 ) -> Result<String, HubError> {
+    render_branded_hub_html_with_fonts(root, snapshot, brand, "")
+}
+
+fn render_branded_hub_html_with_fonts(
+    root: &TufRootMetadata,
+    snapshot: &StaticHubSnapshot,
+    brand: HubBrand,
+    font_css: &str,
+) -> Result<String, HubError> {
     let mut rows = String::new();
     for env in snapshot.manifest_envelopes.values() {
         let payload =
@@ -68,7 +83,7 @@ pub fn render_branded_hub_html(
     }
 
     let name = brand.display_name();
-    let css_href = format!("/{}", css_asset_filename(brand));
+    let css_href = format!("/{}", css_asset_filename_with_fonts(brand, font_css));
     let hero_mark = brand_mark_img("hero-mark", 64);
     let hub_nx = {
         use crate::nx::{
@@ -343,6 +358,15 @@ pub fn render_branded_app_html(
     snapshot: &StaticHubSnapshot,
     brand: HubBrand,
 ) -> String {
+    render_branded_app_html_with_fonts(root, snapshot, brand, "")
+}
+
+fn render_branded_app_html_with_fonts(
+    root: &TufRootMetadata,
+    snapshot: &StaticHubSnapshot,
+    brand: HubBrand,
+    font_css: &str,
+) -> String {
     let name = brand.display_name();
     let (eyebrow, headline, lead, drills_label, drills_url, quickstart) = match brand {
         HubBrand::Sharbh => (
@@ -370,7 +394,7 @@ pub fn render_branded_app_html(
             "cargo run --release -p pn-site -- check --repo .",
         ),
     };
-    let css_href = format!("/{}", css_asset_filename(brand));
+    let css_href = format!("/{}", css_asset_filename_with_fonts(brand, font_css));
     let hero_mark = brand_mark_img("hero-mark", 64);
     let app_nx = {
         use crate::nx::{
@@ -847,10 +871,10 @@ pub fn render_branded_app_html(
     })
 }
 
-fn render_404_html(brand: HubBrand, mode: SiteMode) -> String {
+fn render_404_html_with_fonts(brand: HubBrand, mode: SiteMode, font_css: &str) -> String {
     let origin = brand.origin_url(mode);
     let name = brand.display_name();
-    let css_href = format!("/{}", css_asset_filename(brand));
+    let css_href = format!("/{}", css_asset_filename_with_fonts(brand, font_css));
     let hero_mark = brand_mark_img("hero-mark", 64);
     let body = format!(
         "<section class=\"apple-hero apple-hero--compact\">\n\
@@ -1107,6 +1131,19 @@ pub fn emit_static_site_dir(
     brand: HubBrand,
     mode: SiteMode,
 ) -> Result<usize, HubError> {
+    emit_static_site_dir_with_fonts(out_dir, root, snapshot, marketplace, brand, mode, "")
+}
+
+/// Emits static Hub, Marketplace, or App files with optional self-hosted `@font-face` CSS.
+pub fn emit_static_site_dir_with_fonts(
+    out_dir: &Path,
+    root: &TufRootMetadata,
+    snapshot: &StaticHubSnapshot,
+    marketplace: Option<&GeneratedMarketplace>,
+    brand: HubBrand,
+    mode: SiteMode,
+    font_css: &str,
+) -> Result<usize, HubError> {
     let snap_bytes = serde_json::to_vec(snapshot).map_err(|e| HubError::InvalidMetadata {
         detail: e.to_string(),
     })?;
@@ -1130,17 +1167,17 @@ pub fn emit_static_site_dir(
         detail: e.to_string(),
     })?;
     let html = match mode {
-        SiteMode::Hub => render_branded_hub_html(root, snapshot, brand)?,
+        SiteMode::Hub => render_branded_hub_html_with_fonts(root, snapshot, brand, font_css)?,
         SiteMode::Market => marketplace.map(|mp| mp.index_html.clone()).ok_or_else(|| {
             HubError::InvalidMetadata {
                 detail: "market mode requires generated marketplace output".to_owned(),
             }
         })?,
-        SiteMode::App => render_branded_app_html(root, snapshot, brand),
+        SiteMode::App => render_branded_app_html_with_fonts(root, snapshot, brand, font_css),
     };
-    let css = render_static_css(brand);
+    let css = render_static_css_with_fonts(brand, font_css);
     let origin = brand.origin_url(mode);
-    let not_found_html = render_404_html(brand, mode);
+    let not_found_html = render_404_html_with_fonts(brand, mode, font_css);
     let robots_txt = render_robots_txt(origin);
     let sitemap_xml = render_sitemap_xml(brand, mode, marketplace);
     let feed_xml = render_atom_feed_xml(brand, mode, root, snapshot);
@@ -1201,7 +1238,7 @@ pub fn emit_static_site_dir(
             detail: format!("write style.css: {e}"),
         }
     })?;
-    let hashed_css_name = css_asset_filename(brand);
+    let hashed_css_name = css_asset_filename_with_fonts(brand, font_css);
     fs::write(out_dir.join(&hashed_css_name), css.as_bytes()).map_err(|e| {
         HubError::InvalidMetadata {
             detail: format!("write {hashed_css_name}: {e}"),

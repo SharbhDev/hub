@@ -24,6 +24,7 @@ undocumented_unsafe_blocks = "deny"
 
 [dependencies]
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 getrandom = "0.4"
 sha2 = "0.11"
 hmac = "0.13"

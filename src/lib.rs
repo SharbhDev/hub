@@ -11,4 +11,5 @@ pub mod publish;
 pub mod sigv4;
 pub mod tuf;
 pub mod ui;
+pub mod webfont;
 pub mod webseed;

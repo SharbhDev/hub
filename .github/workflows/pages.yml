@@ -4,11 +4,13 @@ on:
   push:
     branches: [main]
     paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
       - "src/**"
       - "catalog/**"
       - ".github/workflows/pages.yml"
   repository_dispatch:
-    types: [catalog-updated]
+    types: [catalog-updated, sharbh-fonts-updated]
   schedule:
     - cron: "17 */6 * * *"
   workflow_dispatch:
@@ -44,11 +46,24 @@ jobs:
           repository: SharbhDev/catalog
           path: _catalog
 
+      - name: Sparse-checkout Sharbh font generator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: SharbhDev/sharbh
+          ref: main
+          path: .sharbh-fonts
+          sparse-checkout: |
+            crates/srx-font
+            crates/srx-icons
+
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Cache Cargo dependencies and build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Build Sharbh Nerd Font web subsets
+        run: cargo run --release --manifest-path .sharbh-fonts/crates/srx-font/Cargo.toml -- web-subset --out-dir target/web-fonts
 
       - name: Build srx-hub release binary
         run: cargo build --release --locked --bin srx-hub
@@ -105,12 +120,12 @@ jobs:
             if [ -n "$cat_file" ] && [ -n "${SRX_HUB_KEYS_JSON:-}" ]; then
               art_dir=$(dirname "$cat_file")
               if [ -n "${NOW_UTC_INPUT:-}" ]; then
-                ./target/release/srx-hub publish --catalog "$cat_file" --keys-dir "$RUNNER_TEMP/hub-keys" --artifacts-dir "$art_dir" --brand "$brand" --mode "$mode" --out "$out" --now-utc "$NOW_UTC_INPUT"
+                ./target/release/srx-hub publish --catalog "$cat_file" --keys-dir "$RUNNER_TEMP/hub-keys" --artifacts-dir "$art_dir" --fonts-dir target/web-fonts --brand "$brand" --mode "$mode" --out "$out" --now-utc "$NOW_UTC_INPUT"
               else
-                ./target/release/srx-hub publish --catalog "$cat_file" --keys-dir "$RUNNER_TEMP/hub-keys" --artifacts-dir "$art_dir" --brand "$brand" --mode "$mode" --out "$out"
+                ./target/release/srx-hub publish --catalog "$cat_file" --keys-dir "$RUNNER_TEMP/hub-keys" --artifacts-dir "$art_dir" --fonts-dir target/web-fonts --brand "$brand" --mode "$mode" --out "$out"
               fi
             else
-              ./target/release/srx-hub demo-publish --brand "$brand" --mode "$mode" --out "$out"
+              ./target/release/srx-hub demo-publish --fonts-dir target/web-fonts --brand "$brand" --mode "$mode" --out "$out"
             fi
           done
 
@@ -151,6 +166,7 @@ jobs:
             test -f "${out}/feed.xml"
             test -f "${out}/mark.svg"
             test -f "${out}/llms.txt"
+            ls "${out}/fonts/"*.woff >/dev/null
             if [ "$mode" != "app" ]; then
               ls "${out}/shards/"*.json >/dev/null
             fi
@@ -202,6 +218,7 @@ jobs:
               fi
             done
             grep -q "default-src 'none'" "${out}/_headers"
+            grep -q "font-src 'self'" "${out}/_headers"
             grep -q "connect-src 'none'" "${out}/_headers"
           done
 
@@ -230,13 +247,15 @@ jobs:
           EOF
             out="${DIST_DIR}/${proj}"
             ./target/release/srx-hub catalog-check --catalog "$cat_file" --artifacts-dir _catalog
-            ./target/release/srx-hub publish --catalog "$cat_file" --keys-dir "$KEYS_DIR" --artifacts-dir _catalog --brand "$brand" --mode "$mode" --out "$out" --now-utc 1800000000
+            ./target/release/srx-hub publish --catalog "$cat_file" --keys-dir "$KEYS_DIR" --artifacts-dir _catalog --fonts-dir target/web-fonts --brand "$brand" --mode "$mode" --out "$out" --now-utc 1800000000
             ./target/release/srx-hub verify --snapshot "${out}/snapshot.json" --root "${out}/root.json" --shards-dir "${out}/shards"
+            ls "${out}/fonts/"*.woff >/dev/null
             if find "$out" -type f \( -name "*.js" -o -name "*.wasm" \) | grep -q .; then
               echo "${proj} (catalog dry-run): Forbidden .js or .wasm file detected" >&2
               exit 1
             fi
             grep -q "default-src 'none'" "${out}/_headers"
+            grep -q "font-src 'self'" "${out}/_headers"
             grep -q "connect-src 'none'" "${out}/_headers"
           done
 
@@ -356,7 +375,7 @@ jobs:
             ok=0
             for attempt in 1 2 3 4 5 6; do
               hdrs=$(curl -sSI "$url" || true)
-              if echo "$hdrs" | grep -qiE "^HTTP/.* 200" && echo "$hdrs" | grep -qi "connect-src 'none'"; then
+              if echo "$hdrs" | grep -qiE "^HTTP/.* 200" && echo "$hdrs" | grep -qi "font-src 'self'" && echo "$hdrs" | grep -qi "connect-src 'none'"; then
                 echo "Verified ${url} on attempt ${attempt}"
                 ok=1
                 break
@@ -376,6 +395,25 @@ jobs:
               grep -q "<svg" <<< "$mark_body"
               llms_body=$(curl -fsSL "${url}llms.txt")
               grep -q "Sharbh Trinity" <<< "$llms_body"
+              root_html=$(curl -fsSL "$url")
+              css_path=$(grep -oE "/style-[0-9a-f]+\.css" <<< "$root_html" | head -n 1)
+              test -n "$css_path"
+              css_body=$(curl -fsSL "${url%/}${css_path}")
+              grep -q "@font-face" <<< "$css_body"
+              grep -q "Sharbh Mono Nerd Font" <<< "$css_body"
+              woff_path=$(grep -oE "/fonts/[^'\" )]+\.woff" <<< "$css_body" | head -n 1)
+              test -n "$woff_path"
+              woff_ok=0
+              for attempt in 1 2 3 4 5 6; do
+                woff_hdrs=$(curl -sSI "${url%/}${woff_path}" || true)
+                if echo "$woff_hdrs" | grep -qiE "^HTTP/.* 200" && echo "$woff_hdrs" | grep -qi "content-type: font/woff" && echo "$woff_hdrs" | grep -qi "immutable"; then
+                  echo "Verified webfont ${url%/}${woff_path} on attempt ${attempt}"
+                  woff_ok=1
+                  break
+                fi
+                sleep 5
+              done
+              test "$woff_ok" -eq 1
               case "$url" in
                 https://market.*)
                   market_body=$(curl -fsSL "$url")

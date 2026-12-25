@@ -5,12 +5,14 @@
 
 use ed25519_dalek::SigningKey;
 use hub::dsse::TufRoleDelegation;
-use hub::marketplace::{CatalogListingMeta, HubBrand, SiteMode, build_marketplace_shards_for_site};
+use hub::marketplace::{
+    CatalogListingMeta, HubBrand, SiteMode, build_marketplace_shards_with_previews_and_fonts,
+};
 use hub::ops::{
     generate_signing_key_file, pack_signing_keys_json, presign_from_env,
-    publish_catalog_from_files_with_artifacts, verify_catalog_artifacts,
+    publish_catalog_from_files_with_fonts, verify_catalog_artifacts,
 };
-use hub::publish::emit_static_site_dir;
+use hub::publish::emit_static_site_dir_with_fonts;
 use hub::tuf::{
     HUB_DEFAULT_TAP_ID, HUB_MAX_DISPLAY_SHARD_GZIP_BYTES, HUB_MAX_SNAPSHOT_BYTES,
     HUB_SNAPSHOT_SCHEMA_VERSION, HubArtifactClass, HubDisplayShard, HubDisplayShardDigest,
@@ -40,7 +42,7 @@ fn print_help() {
         "  srx-hub verify --snapshot <path> --root <path> [--shards-dir <dir>] [--allow-wasi-plugins] [--now-utc <secs>]"
     );
     println!(
-        "  srx-hub publish --catalog <path> --keys-dir <dir> --out <dir> [--artifacts-dir <dir>] [--brand <sharbh|shulni|prangri>] [--mode <hub|market|app>] [--now-utc <secs>]"
+        "  srx-hub publish --catalog <path> --keys-dir <dir> --out <dir> [--artifacts-dir <dir>] [--fonts-dir <dir>] [--brand <sharbh|shulni|prangri>] [--mode <hub|market|app>] [--now-utc <secs>]"
     );
     println!(
         "  srx-hub presign --host <host> --path </bucket/key> [--region auto] --amz-date <YYYYMMDDTHHMMSSZ> [--expires <secs>]"
@@ -50,7 +52,7 @@ fn print_help() {
     println!("  srx-hub catalog-check --catalog <path> [--artifacts-dir <dir>]");
     println!("  srx-hub webseed-hash --file <path> [--piece-length <bytes>] [--url <https-url>]");
     println!(
-        "  srx-hub demo-publish --out <dir> [--brand <sharbh|shulni|prangri>] [--mode <hub|market|app>]"
+        "  srx-hub demo-publish --out <dir> [--fonts-dir <dir>] [--brand <sharbh|shulni|prangri>] [--mode <hub|market|app>]"
     );
 }
 
@@ -212,6 +214,7 @@ fn main() -> ExitCode {
             let mut catalog: Option<PathBuf> = None;
             let mut keys_dir: Option<PathBuf> = None;
             let mut artifacts_dir: Option<PathBuf> = None;
+            let mut fonts_dir: Option<PathBuf> = None;
             let mut out_dir: Option<PathBuf> = None;
             let mut brand = HubBrand::Sharbh;
             let mut mode = SiteMode::Hub;
@@ -221,6 +224,7 @@ fn main() -> ExitCode {
                     "--catalog" => catalog = args.next().map(PathBuf::from),
                     "--keys-dir" => keys_dir = args.next().map(PathBuf::from),
                     "--artifacts-dir" => artifacts_dir = args.next().map(PathBuf::from),
+                    "--fonts-dir" => fonts_dir = args.next().map(PathBuf::from),
                     "--out" => out_dir = args.next().map(PathBuf::from),
                     "--brand" => {
                         let Some(raw) = args.next() else {
@@ -269,10 +273,11 @@ fn main() -> ExitCode {
                 eprintln!("error: --catalog, --keys-dir, and --out are required");
                 return ExitCode::FAILURE;
             };
-            match publish_catalog_from_files_with_artifacts(
+            match publish_catalog_from_files_with_fonts(
                 &cat_path,
                 &kdir,
                 artifacts_dir.as_deref(),
+                fonts_dir.as_deref(),
                 &out,
                 now_utc,
                 brand,
@@ -546,11 +551,13 @@ fn main() -> ExitCode {
         }
         "demo-publish" => {
             let mut out_dir: Option<PathBuf> = None;
+            let mut fonts_dir: Option<PathBuf> = None;
             let mut brand = HubBrand::Sharbh;
             let mut mode = SiteMode::Hub;
             while let Some(arg) = args.next() {
                 match arg.as_str() {
                     "--out" => out_dir = args.next().map(PathBuf::from),
+                    "--fonts-dir" => fonts_dir = args.next().map(PathBuf::from),
                     "--brand" => {
                         let Some(raw) = args.next() else {
                             eprintln!("error: --brand requires sharbh, shulni, or prangri");
@@ -677,7 +684,24 @@ fn main() -> ExitCode {
                 sha256: None,
             }];
             let manifests = [manifest];
-            let marketplace = match build_marketplace_shards_for_site(
+            let font_css = match fonts_dir.as_deref() {
+                Some(dir) => {
+                    if let Err(e) = fs::create_dir_all(&out) {
+                        eprintln!("error: mkdir {}: {e}", out.display());
+                        return ExitCode::FAILURE;
+                    }
+                    match hub::webfont::stage_webfonts(dir, &out) {
+                        Ok((_emitted, css)) => css,
+                        Err(e) => {
+                            eprintln!("error: stage webfonts: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+                None => String::new(),
+            };
+            let empty_previews = BTreeMap::new();
+            let marketplace = match build_marketplace_shards_with_previews_and_fonts(
                 tap_id,
                 &manifests,
                 &listings,
@@ -687,6 +711,8 @@ fn main() -> ExitCode {
                 rev.epoch,
                 brand,
                 mode,
+                &empty_previews,
+                &font_css,
             ) {
                 Ok(mp) => mp,
                 Err(e) => {
@@ -725,7 +751,15 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            match emit_static_site_dir(&out, &root, &snap, Some(&marketplace), brand, mode) {
+            match emit_static_site_dir_with_fonts(
+                &out,
+                &root,
+                &snap,
+                Some(&marketplace),
+                brand,
+                mode,
+                &font_css,
+            ) {
                 Ok(bytes) => {
                     println!(
                         "published demo {} {:?} to {} ({bytes} bytes, {} shard(s))",

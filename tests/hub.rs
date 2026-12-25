@@ -1812,3 +1812,124 @@ fn cli_publish_with_artifacts_dir_emits_objects_source_preview_and_rejects_tampe
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn cli_publish_with_fonts_dir_emits_woff_csp_and_consistent_css_hash() {
+    let base = std::env::temp_dir().join(format!("srx_hub_fonts_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let fonts_dir = base.join("web-fonts");
+    let out_dir = base.join("dist-hub");
+    let market_dir = base.join("dist-market");
+    std::fs::create_dir_all(&fonts_dir).unwrap_or_else(|e| panic!("mkdir web-fonts: {e}"));
+
+    // Build minimal valid SFNT TTF.
+    let mut head = vec![0u8; 54];
+    head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    let mut name = b"Apache-2.0 Sharbh Mono Nerd Font test table payload ".repeat(6);
+    while !name.len().is_multiple_of(4) {
+        name.push(0);
+    }
+    let head_off = 12 + 2 * 16;
+    let name_off = head_off + 56;
+    let mut ttf = Vec::new();
+    ttf.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    ttf.extend_from_slice(&2u16.to_be_bytes());
+    ttf.extend_from_slice(&32u16.to_be_bytes());
+    ttf.extend_from_slice(&1u16.to_be_bytes());
+    ttf.extend_from_slice(&0u16.to_be_bytes());
+    ttf.extend_from_slice(b"head");
+    ttf.extend_from_slice(&0x1234_5678u32.to_be_bytes());
+    ttf.extend_from_slice(&(head_off as u32).to_be_bytes());
+    ttf.extend_from_slice(&(head.len() as u32).to_be_bytes());
+    ttf.extend_from_slice(b"name");
+    ttf.extend_from_slice(&0x8765_4321u32.to_be_bytes());
+    ttf.extend_from_slice(&(name_off as u32).to_be_bytes());
+    ttf.extend_from_slice(&(name.len() as u32).to_be_bytes());
+    ttf.extend_from_slice(&head);
+    ttf.extend_from_slice(&[0u8; 2]);
+    ttf.extend_from_slice(&name);
+
+    let ttf_sha = sha256_hex_lower(&ttf);
+    std::fs::write(fonts_dir.join("SharbhMonoNerdFont-Regular-latin.ttf"), &ttf)
+        .unwrap_or_else(|e| panic!("write ttf: {e}"));
+    let manifest = format!(
+        "[[subset]]\nfilename = \"SharbhMonoNerdFont-Regular-latin.ttf\"\nfamily = \"Sharbh Mono Nerd Font\"\nweight = 400\nstyle = \"normal\"\nunicode_range = \"U+0020-007E\"\nsha256 = \"{ttf_sha}\"\n"
+    );
+    std::fs::write(fonts_dir.join("web-manifest.toml"), manifest)
+        .unwrap_or_else(|e| panic!("write web-manifest.toml: {e}"));
+
+    let bin = env!("CARGO_BIN_EXE_srx-hub");
+    for (mode, dir, html_rel) in [
+        ("hub", &out_dir, "marketplace/index.html"),
+        ("market", &market_dir, "p/plugins-wasi-echo/index.html"),
+    ] {
+        let res = std::process::Command::new(bin)
+            .args(["demo-publish", "--fonts-dir"])
+            .arg(&fonts_dir)
+            .args(["--brand", "sharbh", "--mode", mode, "--out"])
+            .arg(dir)
+            .output()
+            .unwrap_or_else(|e| panic!("demo-publish {mode}: {e}"));
+        assert!(
+            res.status.success(),
+            "demo-publish {mode} failed: {}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+
+        let woff_files: Vec<_> = std::fs::read_dir(dir.join("fonts"))
+            .unwrap_or_else(|e| panic!("read_dir fonts: {e}"))
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(woff_files.len(), 1);
+        let woff_bytes =
+            std::fs::read(woff_files[0].path()).unwrap_or_else(|e| panic!("read woff: {e}"));
+        assert_eq!(&woff_bytes[0..4], b"wOFF");
+
+        let headers = std::fs::read_to_string(dir.join("_headers"))
+            .unwrap_or_else(|e| panic!("headers: {e}"));
+        assert!(headers.contains("font-src 'self'"));
+        assert!(headers.contains("/fonts/*"));
+        assert!(headers.contains("Content-Type: font/woff"));
+        assert!(headers.contains("immutable"));
+
+        let index_html = std::fs::read_to_string(dir.join("index.html"))
+            .unwrap_or_else(|e| panic!("index.html: {e}"));
+        let not_found_html = std::fs::read_to_string(dir.join("404.html"))
+            .unwrap_or_else(|e| panic!("404.html: {e}"));
+        let sub_html = std::fs::read_to_string(dir.join(html_rel))
+            .unwrap_or_else(|e| panic!("{html_rel}: {e}"));
+
+        let marker = "href=\"/style-";
+        let start = index_html
+            .find(marker)
+            .unwrap_or_else(|| panic!("missing hashed style link in index.html"));
+        let rest = &index_html[start + 6..];
+        let end = rest
+            .find('"')
+            .unwrap_or_else(|| panic!("unterminated css href"));
+        let css_href = &rest[..end];
+        let css_name = css_href.trim_start_matches('/');
+        assert!(
+            not_found_html.contains(css_href),
+            "404.html must reference {css_href}"
+        );
+        assert!(
+            sub_html.contains(css_href),
+            "{html_rel} must reference {css_href}"
+        );
+
+        let css = std::fs::read_to_string(dir.join(css_name))
+            .unwrap_or_else(|e| panic!("read {css_name}: {e}"));
+        assert!(css.contains("@font-face"));
+        assert!(css.contains("Sharbh Mono Nerd Font"));
+        assert!(css.contains("src: url('/fonts/SharbhMonoNerdFont-Regular-latin-"));
+
+        for html in [&index_html, &not_found_html, &sub_html] {
+            let low = html.to_ascii_lowercase();
+            assert!(!low.contains("<script"));
+            assert!(!low.contains("style="));
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}

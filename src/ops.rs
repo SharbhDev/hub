@@ -3,9 +3,9 @@
 use crate::dsse::TufRoleDelegation;
 use crate::marketplace::{
     CatalogListingMeta, HubBrand, PackageSourcePreview, SiteMode,
-    build_marketplace_shards_with_previews,
+    build_marketplace_shards_with_previews_and_fonts,
 };
-use crate::publish::emit_static_site_dir;
+use crate::publish::emit_static_site_dir_with_fonts;
 use crate::sigv4::{SigV4Error, SigV4PresignRequest, presign_r2_get_url};
 use crate::tuf::{
     HUB_DEFAULT_TAP_ID, HUB_SNAPSHOT_SCHEMA_VERSION, HubArtifactClass, HubDisplayShardDigest,
@@ -354,6 +354,30 @@ pub fn publish_catalog_from_files_with_artifacts(
     brand: HubBrand,
     mode: SiteMode,
 ) -> Result<usize, HubOpsError> {
+    publish_catalog_from_files_with_fonts(
+        catalog_path,
+        keys_dir,
+        artifacts_dir,
+        None,
+        out_dir,
+        now_utc,
+        brand,
+        mode,
+    )
+}
+
+/// Builds, self-verifies, and emits a branded static site, optionally publishing `/objects/`, source previews, and self-hosted WOFF 1.0 webfonts.
+#[allow(clippy::too_many_arguments)]
+pub fn publish_catalog_from_files_with_fonts(
+    catalog_path: &Path,
+    keys_dir: &Path,
+    artifacts_dir: Option<&Path>,
+    fonts_dir: Option<&Path>,
+    out_dir: &Path,
+    now_utc: i64,
+    brand: HubBrand,
+    mode: SiteMode,
+) -> Result<usize, HubOpsError> {
     let _ = check_no_symlink(catalog_path)?;
     let _ = check_no_symlink(keys_dir)?;
     let raw = fs::read_to_string(catalog_path).map_err(|e| HubOpsError::Io {
@@ -484,7 +508,19 @@ pub fn publish_catalog_from_files_with_artifacts(
         }
     }
 
-    let marketplace = build_marketplace_shards_with_previews(
+    let font_css = match fonts_dir {
+        Some(dir) => {
+            fs::create_dir_all(out_dir).map_err(|e| HubOpsError::Io {
+                path: out_dir.display().to_string(),
+                detail: e.to_string(),
+            })?;
+            let (_emitted, css) = crate::webfont::stage_webfonts(dir, out_dir)?;
+            css
+        }
+        None => String::new(),
+    };
+
+    let marketplace = build_marketplace_shards_with_previews_and_fonts(
         &spec.tap_id,
         &spec.manifests,
         &spec.listings,
@@ -495,6 +531,7 @@ pub fn publish_catalog_from_files_with_artifacts(
         brand,
         mode,
         &source_previews,
+        &font_css,
     )?;
     let shard_digests: Vec<HubDisplayShardDigest> = marketplace
         .shards
@@ -560,7 +597,15 @@ pub fn publish_catalog_from_files_with_artifacts(
         )?;
     }
 
-    let written = emit_static_site_dir(out_dir, &root, &snap, Some(&marketplace), brand, mode)?;
+    let written = emit_static_site_dir_with_fonts(
+        out_dir,
+        &root,
+        &snap,
+        Some(&marketplace),
+        brand,
+        mode,
+        &font_css,
+    )?;
     if mode == SiteMode::Hub && !verified_objects.is_empty() {
         let objects_root = out_dir.join("objects");
         for (rel_path, bytes) in verified_objects {

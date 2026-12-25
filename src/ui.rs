@@ -277,13 +277,23 @@ const fn palette(brand: HubBrand) -> Palette {
 
 /// Content-hashed stylesheet filename (`style-<sha256-12>.css`) to prevent stale CDN caching.
 pub fn css_asset_filename(brand: HubBrand) -> String {
-    let css = render_foundry_css(brand);
+    css_asset_filename_with_fonts(brand, "")
+}
+
+/// Content-hashed stylesheet filename (`style-<sha256-12>.css`) incorporating self-hosted `@font-face` CSS.
+pub fn css_asset_filename_with_fonts(brand: HubBrand, font_css: &str) -> String {
+    let css = render_foundry_css_with_fonts(brand, font_css);
     let hex = sha256_hex_lower(css.as_bytes());
     format!("style-{}.css", &hex[..12])
 }
 
 /// Renders the self-contained Trinity Foundry stylesheet (dark/light/auto + CVD + orbital beam + pure-CSS facet filter).
 pub fn render_foundry_css(brand: HubBrand) -> String {
+    render_foundry_css_with_fonts(brand, "")
+}
+
+/// Renders the self-contained Trinity Foundry stylesheet with optional prepended `@font-face` rules.
+pub fn render_foundry_css_with_fonts(brand: HubBrand, font_css: &str) -> String {
     let p = palette(brand);
     let accent = brand.accent_hex();
     let mut css = format!(
@@ -307,7 +317,7 @@ pub fn render_foundry_css(brand: HubBrand) -> String {
 --r-xs:4px;--r-sm:8px;--r-md:12px;--r-lg:20px;--pill:999px;\
 --srx-r-xs:4px;--srx-r-sm:8px;--srx-r-md:12px;--srx-r-lg:20px;--srx-r-pill:999px;\
 --sans:\"SF Pro Display\",\"Segoe UI Variable\",system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;\
---mono:ui-monospace,\"SF Mono\",\"JetBrains Mono\",SFMono-Regular,Menlo,Monaco,Consolas,monospace;\
+--mono:\"Sharbh Mono Nerd Font\",\"Sharbh Symbols Nerd Font\",ui-monospace,\"SF Mono\",\"JetBrains Mono\",SFMono-Regular,Menlo,Monaco,Consolas,monospace;\
 --nx-bg:var(--bg);--nx-band:var(--band);--nx-panel:var(--panel);--nx-elevated:var(--elev);\
 --nx-ink:var(--ink);--nx-prose:var(--prose);--nx-muted:var(--muted);\
 --nx-border:var(--bd);--nx-border-strong:var(--bd-hi);--nx-specular:var(--spec);\
@@ -694,6 +704,15 @@ details.listing summary .anchor{{text-decoration:none;color:var(--muted);margin-
     );
     css.push('\n');
     css.push_str(NX_CSS);
+    if !font_css.is_empty() {
+        let mut combined = String::with_capacity(font_css.len() + css.len() + 1);
+        combined.push_str(font_css);
+        if !font_css.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str(&css);
+        return combined;
+    }
     css
 }
 

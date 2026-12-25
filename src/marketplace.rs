@@ -374,6 +374,7 @@ fn render_package_detail_html(
     revocation_epoch: u64,
     brand: HubBrand,
     mode: SiteMode,
+    font_css: &str,
 ) -> String {
     let name = brand.display_name();
     let pretty_title = friendly_listing_title(&row.id);
@@ -516,7 +517,10 @@ fn render_package_detail_html(
         }
         None => String::new(),
     };
-    let css_href = format!("/{}", crate::ui::css_asset_filename(brand));
+    let css_href = format!(
+        "/{}",
+        crate::ui::css_asset_filename_with_fonts(brand, font_css)
+    );
     let body = format!(
         "<nav class=\"breadcrumb\" aria-label=\"Breadcrumb\">{breadcrumb_html}</nav>\n\
 <section class=\"detail-hero\">\n\
@@ -596,6 +600,7 @@ fn render_shard_html(
     brand: HubBrand,
     mode: SiteMode,
     global_slugs: &BTreeMap<String, String>,
+    font_css: &str,
 ) -> String {
     let slugs = compute_shard_slugs(&shard.rows);
     let visible_count = slugs.iter().filter(|s| s.is_some()).count();
@@ -703,7 +708,10 @@ fn render_shard_html(
         String::new()
     };
 
-    let css_href = format!("/{}", crate::ui::css_asset_filename(brand));
+    let css_href = format!(
+        "/{}",
+        crate::ui::css_asset_filename_with_fonts(brand, font_css)
+    );
     let hero_mark = crate::ui::brand_mark_svg(brand, "hero", "hero-mark", 56);
     let (breadcrumb_html, canonical) = match mode {
         SiteMode::Hub => (
@@ -786,6 +794,7 @@ fn render_marketplace_index_html(
     revocation_epoch: u64,
     brand: HubBrand,
     mode: SiteMode,
+    font_css: &str,
 ) -> String {
     let mut facet_cards = String::new();
     let mut featured_cards = String::new();
@@ -920,7 +929,10 @@ fn render_marketplace_index_html(
         )
     };
 
-    let css_href = format!("/{}", crate::ui::css_asset_filename(brand));
+    let css_href = format!(
+        "/{}",
+        crate::ui::css_asset_filename_with_fonts(brand, font_css)
+    );
     let hero_mark = crate::ui::brand_mark_img("hero-mark", 64);
     let brand_slug = brand.slug();
     let term_stage = crate::ui::render_terminal_stage(
@@ -1291,6 +1303,36 @@ pub fn build_marketplace_shards_with_previews(
     mode: SiteMode,
     source_previews: &BTreeMap<String, PackageSourcePreview>,
 ) -> Result<GeneratedMarketplace, HubError> {
+    build_marketplace_shards_with_previews_and_fonts(
+        tap_id,
+        manifests,
+        listings,
+        revoked_manifest_sha256s,
+        root_version,
+        snapshot_version,
+        revocation_epoch,
+        brand,
+        mode,
+        source_previews,
+        "",
+    )
+}
+
+/// Generates display shards, `0 B JS` HTML marketplace pages, and package detail pages with optional source previews and `@font-face` CSS.
+#[allow(clippy::too_many_arguments)]
+pub fn build_marketplace_shards_with_previews_and_fonts(
+    tap_id: &str,
+    manifests: &[HubManifest],
+    listings: &[CatalogListingMeta],
+    revoked_manifest_sha256s: &[String],
+    root_version: u64,
+    snapshot_version: u64,
+    revocation_epoch: u64,
+    brand: HubBrand,
+    mode: SiteMode,
+    source_previews: &BTreeMap<String, PackageSourcePreview>,
+    font_css: &str,
+) -> Result<GeneratedMarketplace, HubError> {
     if !is_valid_tap_id(tap_id) {
         return Err(HubError::InvalidMetadata {
             detail: format!("invalid marketplace tap_id '{tap_id}'"),
@@ -1490,6 +1532,7 @@ pub fn build_marketplace_shards_with_previews(
             brand,
             mode,
             &global_slugs,
+            font_css,
         );
         if html.len() > HUB_MAX_DISPLAY_SHARD_GZIP_BYTES {
             return Err(HubError::InvalidMetadata {
@@ -1556,6 +1599,7 @@ pub fn build_marketplace_shards_with_previews(
                 revocation_epoch,
                 brand,
                 mode,
+                font_css,
             );
             if html.len() > HUB_MAX_DISPLAY_SHARD_GZIP_BYTES {
                 return Err(HubError::InvalidMetadata {
@@ -1585,6 +1629,7 @@ pub fn build_marketplace_shards_with_previews(
         revocation_epoch,
         brand,
         mode,
+        font_css,
     );
     if index_html.len() > HUB_MAX_DISPLAY_SHARD_GZIP_BYTES {
         return Err(HubError::InvalidMetadata {
