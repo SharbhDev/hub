@@ -37,7 +37,7 @@ const MAX_CATALOG_JSON_BYTES: usize = 16 * 1024 * 1024;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-const UNIX_O_NOFOLLOW: i32 = 0x10000;
+const UNIX_O_NOFOLLOW: i32 = 0o100000;
 #[cfg(all(
     target_os = "linux",
     not(any(target_arch = "aarch64", target_arch = "arm"))
@@ -864,10 +864,7 @@ pub fn publish_catalog_from_files_with_fonts(
 
     let font_css = match fonts_dir {
         Some(dir) => {
-            fs::create_dir_all(out_dir).map_err(|e| HubOpsError::Io {
-                path: out_dir.display().to_string(),
-                detail: e.to_string(),
-            })?;
+            check_ancestors_no_symlink(out_dir)?;
             let (_emitted, css) = crate::webfont::stage_webfonts(dir, out_dir)?;
             css
         }
@@ -965,6 +962,7 @@ pub fn publish_catalog_from_files_with_fonts(
         for (rel_path, bytes) in verified_objects {
             let dest = objects_root.join(&rel_path);
             if let Some(parent) = dest.parent() {
+                check_ancestors_no_symlink(parent)?;
                 fs::create_dir_all(parent).map_err(|e| HubOpsError::Io {
                     path: parent.display().to_string(),
                     detail: e.to_string(),
@@ -1045,6 +1043,7 @@ pub fn pack_signing_keys_json(
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
     {
+        check_ancestors_no_symlink(parent)?;
         if let Ok(pm) = fs::symlink_metadata(parent) {
             if pm.file_type().is_symlink() {
                 return Err(HubOpsError::SymlinkRejected {
@@ -1410,6 +1409,18 @@ mod ops_hardening_tests {
                 generate_signing_key_file(&link.join("nested"), "root-1", false),
                 Err(HubOpsError::SymlinkRejected { .. })
             ));
+            let keys_dir = base.join("keys");
+            let _ = generate_signing_key_file(&keys_dir, "root-1", false);
+            assert!(matches!(
+                pack_signing_keys_json(
+                    &keys_dir,
+                    &["root-1".to_owned()],
+                    &link.join("nested-pack").join("keys.json"),
+                    false,
+                ),
+                Err(HubOpsError::SymlinkRejected { .. })
+            ));
+            assert!(!real.join("nested-pack").exists());
         }
         let _ = fs::remove_dir_all(&base);
     }
