@@ -610,6 +610,18 @@ details.listing summary{{cursor:pointer;list-style:none;display:flex;flex-wrap:w
 .detail-title{{margin:0;font-size:clamp(1.75rem,4vw,2.55rem);line-height:1.12;letter-spacing:-.025em}}\n\
 .detail-hero .lead{{margin:0;max-width:66ch}}\n\
 .detail-hero .btn-row{{justify-content:flex-start;margin-top:.35rem}}\n\
+.peer-taps{{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem}}\n\
+.peer-pill{{display:inline-flex;align-items:center;gap:.35rem;padding:.24rem .62rem;border-radius:var(--pill);border:1px solid var(--bd);background:var(--band);color:var(--prose);font-family:var(--mono);font-size:.76rem;font-weight:650;text-decoration:none;transition:border-color 140ms ease,color 140ms ease,background-color 140ms ease}}\n\
+.peer-pill:hover{{border-color:var(--ac);color:var(--ink);background:var(--elev)}}\n\
+.insight-panel{{border:1px solid var(--bd);border-radius:var(--r-md);background:var(--panel);overflow:hidden;margin:.85rem 0 1.8rem;box-shadow:var(--sh-md)}}\n\
+.table-wrap{{overflow-x:auto}}\n\
+.data-table{{width:100%;border-collapse:collapse;font-size:.84rem}}\n\
+.data-table th,.data-table td{{padding:.55rem .8rem;border-bottom:1px solid var(--bd);text-align:left;vertical-align:top;color:var(--prose)}}\n\
+.data-table th{{background:var(--elev);color:var(--muted);font-family:var(--mono);font-size:.74rem;text-transform:uppercase;letter-spacing:.06em;font-weight:750;white-space:nowrap}}\n\
+.data-table tbody tr:last-child td{{border-bottom:none}}\n\
+.data-table code{{font-size:.79rem;word-break:break-word}}\n\
+.check-list{{margin:0;padding:1rem 1.25rem 1rem 2.35rem;display:flex;flex-direction:column;gap:.55rem;color:var(--prose);font-size:.9rem;line-height:1.5}}\n\
+.check-list li{{padding-left:.2rem}}\n\
 .listing-actions{{margin-top:.85rem;display:flex;flex-wrap:wrap;gap:.5rem}}\n\
 .btn-sm{{min-height:34px;padding:0 .82rem;font-size:.82rem;border-radius:var(--pill)}}\n\
 .mirror-list{{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.4rem}}\n\

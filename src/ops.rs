@@ -4,7 +4,7 @@ use crate::dsse::TufRoleDelegation;
 use crate::manifest::validate_manifest_contents;
 use crate::marketplace::{
     CatalogListingMeta, HubBrand, PackageSourcePreview, SiteMode,
-    build_marketplace_shards_with_previews_and_fonts,
+    build_marketplace_shards_with_context,
 };
 use crate::publish::emit_static_site_dir_with_fonts;
 use crate::sigv4::{SigV4Error, SigV4PresignRequest, presign_r2_get_url};
@@ -708,6 +708,44 @@ pub fn publish_catalog_from_files_with_artifacts(
     )
 }
 
+fn discover_peer_trinity_taps(
+    catalog_path: &Path,
+    current_brand: HubBrand,
+) -> BTreeMap<String, Vec<HubBrand>> {
+    let mut peers: BTreeMap<String, Vec<HubBrand>> = BTreeMap::new();
+    let Some(parent) = catalog_path.parent() else {
+        return peers;
+    };
+    for (filename, peer_brand) in [
+        ("catalog.json", HubBrand::Sharbh),
+        ("shulni.json", HubBrand::Shulni),
+        ("prangri.json", HubBrand::Prangri),
+    ] {
+        if peer_brand == current_brand {
+            continue;
+        }
+        let sibling = parent.join(filename);
+        let Ok(raw_bytes) =
+            read_regular_file_capped_nofollow(&sibling, MAX_CATALOG_JSON_BYTES, false)
+        else {
+            continue;
+        };
+        let Ok(raw) = String::from_utf8(raw_bytes) else {
+            continue;
+        };
+        let Ok(spec) = serde_json::from_str::<CatalogPublishSpec>(&raw) else {
+            continue;
+        };
+        for manifest in spec.manifests {
+            let entry = peers.entry(manifest.id).or_default();
+            if !entry.contains(&peer_brand) {
+                entry.push(peer_brand);
+            }
+        }
+    }
+    peers
+}
+
 /// Builds, self-verifies, and emits a branded static site, optionally publishing `/objects/`, source previews, and self-hosted WOFF 1.0 webfonts.
 #[allow(clippy::too_many_arguments)]
 pub fn publish_catalog_from_files_with_fonts(
@@ -874,7 +912,8 @@ pub fn publish_catalog_from_files_with_fonts(
         None => String::new(),
     };
 
-    let marketplace = build_marketplace_shards_with_previews_and_fonts(
+    let peer_taps = discover_peer_trinity_taps(catalog_path, brand);
+    let marketplace = build_marketplace_shards_with_context(
         &spec.tap_id,
         &spec.manifests,
         &spec.listings,
@@ -885,6 +924,7 @@ pub fn publish_catalog_from_files_with_fonts(
         brand,
         mode,
         &source_previews,
+        &peer_taps,
         &font_css,
     )?;
     let shard_digests: Vec<HubDisplayShardDigest> = marketplace

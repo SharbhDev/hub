@@ -427,6 +427,309 @@ fn compute_global_package_slugs(shards: &[GeneratedDisplayShard]) -> BTreeMap<St
     map
 }
 
+fn parse_hex_rgb(raw: &str) -> Option<(u8, u8, u8)> {
+    let hex = raw.trim().strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+fn srgb_channel_linear(channel: u8) -> f64 {
+    let s = f64::from(channel) / 255.0;
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn relative_luminance((r, g, b): (u8, u8, u8)) -> f64 {
+    0.2126 * srgb_channel_linear(r)
+        + 0.7152 * srgb_channel_linear(g)
+        + 0.0722 * srgb_channel_linear(b)
+}
+
+fn wcag_contrast_ratio(fg_hex: &str, bg_hex: &str) -> Option<f64> {
+    let l1 = relative_luminance(parse_hex_rgb(fg_hex)?);
+    let l2 = relative_luminance(parse_hex_rgb(bg_hex)?);
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    Some((hi + 0.05) / (lo + 0.05))
+}
+
+fn render_theme_contrast_card(content: &str) -> String {
+    let mut chrome_maps: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut active_variant: Option<String> = None;
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(section) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            active_variant = section
+                .strip_prefix("themes.")
+                .and_then(|s| s.strip_suffix(".chrome"))
+                .map(|variant| {
+                    if variant.ends_with("-dark") {
+                        "Dark".to_owned()
+                    } else if variant.ends_with("-light") {
+                        "Light".to_owned()
+                    } else {
+                        variant.to_owned()
+                    }
+                });
+            continue;
+        }
+        let Some(ref variant) = active_variant else {
+            continue;
+        };
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        let clean_key = key.trim();
+        let clean_val = val.trim().trim_matches('"');
+        if parse_hex_rgb(clean_val).is_some() {
+            chrome_maps
+                .entry(variant.clone())
+                .or_default()
+                .insert(clean_key.to_owned(), clean_val.to_ascii_uppercase());
+        }
+    }
+    let pairs = [
+        ("fg_primary", "bg_canvas", 4.5),
+        ("fg_secondary", "bg_canvas", 4.5),
+        ("accent_primary", "bg_canvas", 3.0),
+        ("focus_ring", "bg_canvas", 3.0),
+        ("status_pass", "bg_canvas", 3.0),
+        ("status_warn", "bg_canvas", 3.0),
+        ("status_fail", "bg_canvas", 3.0),
+        ("accent_on_primary", "accent_primary", 4.5),
+    ];
+    let mut rows_html = String::new();
+    for (variant, tokens) in &chrome_maps {
+        for (fg_key, bg_key, floor) in pairs {
+            let (Some(fg), Some(bg)) = (tokens.get(fg_key), tokens.get(bg_key)) else {
+                continue;
+            };
+            let Some(ratio) = wcag_contrast_ratio(fg, bg) else {
+                continue;
+            };
+            let badge = if ratio >= 7.0 {
+                "<span class=\"badge badge-ok\">AAA</span>"
+            } else if ratio >= 4.5 {
+                "<span class=\"badge badge-ok\">AA</span>"
+            } else if ratio >= floor {
+                "<span class=\"badge badge-ok\">UI</span>"
+            } else {
+                "<span class=\"badge badge-warn\">Check</span>"
+            };
+            rows_html.push_str(&format!(
+                "<tr><td>{}</td><td><code>{fg_key}</code> / <code>{bg_key}</code></td><td><code>{}</code> / <code>{}</code></td><td>{ratio:.2}:1</td><td>{badge}</td></tr>\n",
+                escape_html(variant),
+                escape_html(fg),
+                escape_html(bg),
+            ));
+        }
+    }
+    if rows_html.is_empty() {
+        return String::new();
+    }
+    format!(
+        "<div class=\"section-head\"><div><h2>Palette &amp; WCAG Contrast Matrix</h2><p>Exact WCAG 2.1 luminance ratios computed from verified theme chrome tokens.</p></div></div>\n\
+<div class=\"insight-panel\"><div class=\"table-wrap\"><table class=\"data-table\">\
+<thead><tr><th>Variant</th><th>Token Pair</th><th>Hex Values</th><th>Contrast</th><th>WCAG</th></tr></thead>\
+<tbody>\n{rows_html}</tbody></table></div></div>\n"
+    )
+}
+
+fn render_cedar_policy_card(content: &str) -> String {
+    let mut pending_comment = String::new();
+    let mut rules: Vec<(&str, String, String, String)> = Vec::new();
+    let mut chars = content.lines().peekable();
+    while let Some(raw_line) = chars.next() {
+        let trimmed = raw_line.trim();
+        if let Some(comment) = trimmed.strip_prefix("//") {
+            let text = comment.trim();
+            if !text.is_empty() {
+                pending_comment = text.to_owned();
+            }
+            continue;
+        }
+        let effect = if trimmed.starts_with("forbid") {
+            "forbid"
+        } else if trimmed.starts_with("permit") {
+            "permit"
+        } else {
+            continue;
+        };
+        let mut block = String::from(trimmed);
+        while !block.contains(';') {
+            let Some(next_line) = chars.next() else {
+                break;
+            };
+            block.push(' ');
+            block.push_str(next_line.trim());
+        }
+        let action_summary = block
+            .find("action")
+            .and_then(|start| {
+                let tail = &block[start..];
+                let end = tail.find([',', ')']).unwrap_or(tail.len());
+                let raw = tail[..end].trim();
+                (!raw.is_empty()).then(|| raw.to_owned())
+            })
+            .unwrap_or_else(|| "all actions".to_owned());
+        let condition = block
+            .find("when")
+            .and_then(|start| {
+                let tail = &block[start..];
+                let open = tail.find('{')?;
+                let close = tail.rfind('}')?;
+                let inner = tail.get(open + 1..close)?.trim();
+                (!inner.is_empty()).then(|| inner.to_owned())
+            })
+            .unwrap_or_else(|| "unconditional".to_owned());
+        let intent = if pending_comment.is_empty() {
+            "Signed Cedar rule".to_owned()
+        } else {
+            std::mem::take(&mut pending_comment)
+        };
+        rules.push((effect, action_summary, condition, intent));
+    }
+    if rules.is_empty() {
+        return String::new();
+    }
+    let mut rows_html = String::new();
+    for (effect, actions, condition, intent) in rules {
+        let badge = if effect == "forbid" {
+            "<span class=\"badge badge-bad\">forbid</span>"
+        } else {
+            "<span class=\"badge badge-ok\">permit</span>"
+        };
+        rows_html.push_str(&format!(
+            "<tr><td>{badge}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td></tr>\n",
+            escape_html(&actions),
+            escape_html(&condition),
+            escape_html(&intent),
+        ));
+    }
+    format!(
+        "<div class=\"section-head\"><div><h2>Cedar Policy Rule Summary</h2><p>Parsed rule declarations from the verified <code>.cedar</code> policy pack.</p></div></div>\n\
+<div class=\"insight-panel\"><div class=\"table-wrap\"><table class=\"data-table\">\
+<thead><tr><th>Effect</th><th>Actions</th><th>Condition</th><th>Intent</th></tr></thead>\
+<tbody>\n{rows_html}</tbody></table></div></div>\n"
+    )
+}
+
+fn render_eval_smoke_card(content: &str) -> String {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(content) else {
+        return String::new();
+    };
+    let Some(cases) = val.get("cases").and_then(serde_json::Value::as_array) else {
+        return String::new();
+    };
+    if cases.is_empty() {
+        return String::new();
+    }
+    let holdout = val
+        .get("is_blind_holdout")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let suite_note = if holdout {
+        "Blind holdout suite."
+    } else {
+        "Public smoke suite (non-holdout)."
+    };
+    let mut rows_html = String::new();
+    for case in cases {
+        let id = case
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("-");
+        let rule = case
+            .get("rule")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("-");
+        let sample = case
+            .get("sample")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("-");
+        let expected = case
+            .get("expected")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("-");
+        let badge_cls = if expected.contains("deny") || expected.contains("reject") {
+            "badge badge-warn"
+        } else {
+            "badge badge-ok"
+        };
+        rows_html.push_str(&format!(
+            "<tr><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td><span class=\"{badge_cls}\">{}</span></td></tr>\n",
+            escape_html(id),
+            escape_html(rule),
+            escape_html(sample),
+            escape_html(expected),
+        ));
+    }
+    format!(
+        "<div class=\"section-head\"><div><h2>Smoke Eval Cases</h2><p>{suite_note} Deterministic checks parsed from the signed JSON suite.</p></div></div>\n\
+<div class=\"insight-panel\"><div class=\"table-wrap\"><table class=\"data-table\">\
+<thead><tr><th>Case ID</th><th>Rule</th><th>Sample</th><th>Expected</th></tr></thead>\
+<tbody>\n{rows_html}</tbody></table></div></div>\n"
+    )
+}
+
+fn render_skill_checklist_card(content: &str) -> String {
+    let mut in_checklist = false;
+    let mut items = Vec::new();
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed == "## Checklist" {
+            in_checklist = true;
+            continue;
+        }
+        if in_checklist && trimmed.starts_with("## ") {
+            break;
+        }
+        if !in_checklist {
+            continue;
+        }
+        let Some((num, rest)) = trimmed.split_once(". ") else {
+            continue;
+        };
+        if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
+            let step = rest.trim();
+            if !step.is_empty() {
+                items.push(format!("<li>{}</li>", escape_html(step)));
+            }
+        }
+    }
+    if items.is_empty() {
+        return String::new();
+    }
+    format!(
+        "<div class=\"section-head\"><div><h2>Verification Checklist</h2><p>Structured operator steps extracted from the signed skill bundle.</p></div></div>\n\
+<div class=\"insight-panel\"><ol class=\"check-list\">\n{}\n</ol></div>\n",
+        items.join("\n")
+    )
+}
+
+fn render_structured_artifact_card(
+    class: HubArtifactClass,
+    preview: &PackageSourcePreview,
+) -> String {
+    match class {
+        HubArtifactClass::Theme => render_theme_contrast_card(&preview.content),
+        HubArtifactClass::CedarPolicyPack => render_cedar_policy_card(&preview.content),
+        HubArtifactClass::EvalSmokeSuite => render_eval_smoke_card(&preview.content),
+        HubArtifactClass::Skill => render_skill_checklist_card(&preview.content),
+        HubArtifactClass::ModelWeight | HubArtifactClass::WasiPlugin => String::new(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_package_detail_html(
     row: &HubDisplayRow,
@@ -435,6 +738,7 @@ fn render_package_detail_html(
     shard_id: &str,
     mirrors: &[(&str, &str)],
     source_preview: Option<&PackageSourcePreview>,
+    peer_brands: &[HubBrand],
     related: &[(&HubDisplayRow, &str)],
     root_version: u64,
     snapshot_version: u64,
@@ -595,6 +899,31 @@ fn render_package_detail_html(
         }
         None => String::new(),
     };
+    let (peer_hero_html, peer_meta_row) = if peer_brands.is_empty() {
+        (String::new(), String::new())
+    } else {
+        let mut pills = String::new();
+        for &peer in peer_brands {
+            let peer_href = match mode {
+                SiteMode::Hub => format!("{}marketplace/p/{slug}/", peer.hub_url()),
+                SiteMode::Market | SiteMode::App => format!("{}p/{slug}/", peer.market_url()),
+            };
+            pills.push_str(&format!(
+                "<a class=\"peer-pill\" href=\"{}\">{} Hub</a>",
+                escape_html(&peer_href),
+                peer.display_name(),
+            ));
+        }
+        (
+            format!(
+                "<div class=\"peer-taps\" aria-label=\"Also listed on\"><span class=\"badge\">Also Listed On</span>{pills}</div>\n"
+            ),
+            format!("<dt>Also Listed On</dt><dd><div class=\"peer-taps\">{pills}</div></dd>"),
+        )
+    };
+    let insight_section = source_preview
+        .map(|preview| render_structured_artifact_card(row.class, preview))
+        .unwrap_or_default();
     let css_href = format!(
         "/{}",
         crate::ui::css_asset_filename_with_fonts(brand, font_css)
@@ -607,6 +936,7 @@ fn render_package_detail_html(
 <h1 class=\"detail-title gradient-text\">{}</h1>\n\
 <p class=\"card-id\">{}</p>\n\
 <p class=\"lead\">{}</p>\n\
+{peer_hero_html}\
 <div class=\"btn-row\">\
 <a class=\"btn btn-primary\" href=\"{facet_href}\">Back to {}</a>\
 <a class=\"btn\" href=\"{market_rel}\">All Marketplace</a>\
@@ -627,9 +957,11 @@ fn render_package_detail_html(
 <dt>Snapshot</dt><dd>v{snapshot_version}</dd>\
 <dt>CRL Epoch</dt><dd>e{revocation_epoch}</dd>\
 <dt>Security Posture</dt><dd>AirgapLocal default &middot; DSSE v1 Ed25519 &middot; 0 B JS &middot; 0 Zone 0 startup tokens</dd>\
+{peer_meta_row}\
 {mirrors_row}\
 <dt>Shard JSON</dt><dd><a href=\"{shard_json_href}\"><code>shards/{}.json</code></a></dd>\
 </dl>\n\
+{insight_section}\
 {source_section}\
 {related_section}",
         escape_html(&facet_label),
@@ -1309,6 +1641,38 @@ pub fn build_marketplace_shards_with_previews_and_fonts(
     source_previews: &BTreeMap<String, PackageSourcePreview>,
     font_css: &str,
 ) -> Result<GeneratedMarketplace, HubError> {
+    build_marketplace_shards_with_context(
+        tap_id,
+        manifests,
+        listings,
+        revoked_manifest_sha256s,
+        root_version,
+        snapshot_version,
+        revocation_epoch,
+        brand,
+        mode,
+        source_previews,
+        &BTreeMap::new(),
+        font_css,
+    )
+}
+
+/// Generates display shards, `0 B JS` HTML marketplace pages, and package detail pages with source previews, peer tap links, and `@font-face` CSS.
+#[allow(clippy::too_many_arguments)]
+pub fn build_marketplace_shards_with_context(
+    tap_id: &str,
+    manifests: &[HubManifest],
+    listings: &[CatalogListingMeta],
+    revoked_manifest_sha256s: &[String],
+    root_version: u64,
+    snapshot_version: u64,
+    revocation_epoch: u64,
+    brand: HubBrand,
+    mode: SiteMode,
+    source_previews: &BTreeMap<String, PackageSourcePreview>,
+    peer_taps: &BTreeMap<String, Vec<HubBrand>>,
+    font_css: &str,
+) -> Result<GeneratedMarketplace, HubError> {
     if !is_valid_tap_id(tap_id) {
         return Err(HubError::InvalidMetadata {
             detail: format!("invalid marketplace tap_id '{tap_id}'"),
@@ -1562,6 +1926,7 @@ pub fn build_marketplace_shards_with_previews_and_fonts(
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             let preview = source_previews.get(&row.id);
+            let peers = peer_taps.get(&row.id).map(Vec::as_slice).unwrap_or(&[]);
             let html = render_package_detail_html(
                 row,
                 slug,
@@ -1569,6 +1934,7 @@ pub fn build_marketplace_shards_with_previews_and_fonts(
                 &gen_shard.shard.shard_id,
                 mirrors,
                 preview,
+                peers,
                 &related,
                 root_version,
                 snapshot_version,
@@ -1627,8 +1993,8 @@ pub fn build_marketplace_shards_with_previews_and_fonts(
 #[cfg(test)]
 mod tests {
     use super::{
-        HubBrand, SiteMode, friendly_listing_title, is_safe_https_mirror_url,
-        render_package_detail_html,
+        HubBrand, PackageSourcePreview, SiteMode, friendly_listing_title, is_safe_https_mirror_url,
+        render_package_detail_html, render_structured_artifact_card, wcag_contrast_ratio,
     };
     use crate::tuf::{HubArtifactClass, HubDisplayRow, HubListingStatus, HubTrustTier};
 
@@ -1691,6 +2057,7 @@ mod tests {
             ],
             None,
             &[],
+            &[],
             1,
             1,
             0,
@@ -1701,6 +2068,116 @@ mod tests {
         assert!(html.contains("href=\"https://hub.sharbh.dev/objects/demo.tar.zst\""));
         assert!(!html.contains("href=\"javascript:alert(1)\""));
         assert!(!html.contains("href=\"https://user:pass@evil.example/demo.tar.zst\""));
+    }
+
+    #[test]
+    fn structured_artifact_cards_and_peer_taps_render_without_inline_styles() {
+        let ratio = wcag_contrast_ratio("#FFFFFF", "#000000")
+            .unwrap_or_else(|| panic!("expected contrast ratio"));
+        assert!(ratio >= 20.9, "unexpected white/black ratio: {ratio}");
+
+        let theme_toml = "\
+[themes.demo-dark.chrome]
+bg_canvas = \"#0D1117\"
+fg_primary = \"#F0F6FC\"
+fg_secondary = \"#C9D1D9\"
+accent_primary = \"#EA580C\"
+accent_on_primary = \"#FFFFFF\"
+focus_ring = \"#38BDF8\"
+status_pass = \"#4ADE80\"
+status_warn = \"#FDE68A\"
+status_fail = \"#F87171\"
+";
+        let theme_preview = PackageSourcePreview {
+            rel_path: "themes/demo.toml".to_owned(),
+            content: theme_toml.to_owned(),
+            truncated: false,
+        };
+        let theme_card = render_structured_artifact_card(HubArtifactClass::Theme, &theme_preview);
+        assert!(theme_card.contains("Palette &amp; WCAG Contrast Matrix"));
+        assert!(theme_card.contains("fg_primary"));
+        assert!(!theme_card.contains("style="));
+
+        let cedar = "\
+// Block unsafe actions from repo configs.
+forbid (
+    principal,
+    action == Action::\"hub_sync\",
+    resource
+)
+when {
+    context.config_layer == \"repo\"
+};
+";
+        let cedar_preview = PackageSourcePreview {
+            rel_path: "policies-cedar/demo.cedar".to_owned(),
+            content: cedar.to_owned(),
+            truncated: false,
+        };
+        let cedar_card =
+            render_structured_artifact_card(HubArtifactClass::CedarPolicyPack, &cedar_preview);
+        assert!(cedar_card.contains("Cedar Policy Rule Summary"));
+        assert!(cedar_card.contains("badge-bad\">forbid</span>"));
+        assert!(cedar_card.contains("Block unsafe actions from repo configs."));
+        assert!(!cedar_card.contains("style="));
+
+        let eval_json = r#"{"schema_version":1,"is_blind_holdout":false,"cases":[{"id":"c1","rule":"a == b","sample":"demo","expected":"deny_test"}]}"#;
+        let eval_preview = PackageSourcePreview {
+            rel_path: "evals-smoke/demo.json".to_owned(),
+            content: eval_json.to_owned(),
+            truncated: false,
+        };
+        let eval_card =
+            render_structured_artifact_card(HubArtifactClass::EvalSmokeSuite, &eval_preview);
+        assert!(eval_card.contains("Smoke Eval Cases"));
+        assert!(eval_card.contains("deny_test"));
+        assert!(!eval_card.contains("style="));
+
+        let skill_md = "# Demo\n\n## Checklist\n\n1. Verify signed root.\n2. Run offline check.\n";
+        let skill_preview = PackageSourcePreview {
+            rel_path: "skills/demo.md".to_owned(),
+            content: skill_md.to_owned(),
+            truncated: false,
+        };
+        let skill_card = render_structured_artifact_card(HubArtifactClass::Skill, &skill_preview);
+        assert!(skill_card.contains("Verification Checklist"));
+        assert!(skill_card.contains("<ol class=\"check-list\">"));
+        assert!(!skill_card.contains("style="));
+
+        let row = HubDisplayRow {
+            id: "skills/demo".to_owned(),
+            class: HubArtifactClass::Skill,
+            coordinate: "hub/skills/demo@0.0.1".to_owned(),
+            version: "0.0.1".to_owned(),
+            sha256: "b".repeat(64),
+            byte_size: skill_md.len() as u64,
+            license_spdx: "Apache-2.0".to_owned(),
+            trust_tier: HubTrustTier::SignedManifest,
+            status: HubListingStatus::Active,
+            summary: "Demo".to_owned(),
+        };
+        let html = render_package_detail_html(
+            &row,
+            "skills-demo",
+            "skill",
+            "skill",
+            &[],
+            Some(&skill_preview),
+            &[HubBrand::Shulni, HubBrand::Prangri],
+            &[],
+            1,
+            5,
+            1,
+            HubBrand::Sharbh,
+            SiteMode::Market,
+            "",
+        );
+        assert!(html.contains("Also Listed On"));
+        assert!(html.contains("https://market.shulni.dev/p/skills-demo/"));
+        assert!(html.contains("https://market.prangri.dev/p/skills-demo/"));
+        assert!(html.contains("Verification Checklist"));
+        assert!(!html.to_ascii_lowercase().contains("style="));
+        assert!(!html.to_ascii_lowercase().contains("<script"));
     }
 
     #[test]

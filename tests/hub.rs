@@ -2561,3 +2561,105 @@ fn catalog_bar_renders_trinity_tap_switcher_across_hub_and_market() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn multi_catalog_publish_emits_structured_cards_and_peer_tap_badges() {
+    use hub::marketplace::{HubBrand, SiteMode};
+    use hub::ops::{generate_signing_key_file, publish_catalog_from_files_with_artifacts};
+
+    let base = std::env::temp_dir().join(format!("srx-hub-rich-details-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let keys_dir = base.join("keys");
+    let cat_dir = base.join("catalog");
+    let out_dir = base.join("dist");
+    std::fs::create_dir_all(cat_dir.join("skills")).unwrap_or_else(|e| panic!("mkdir skills: {e}"));
+    std::fs::create_dir_all(cat_dir.join("themes")).unwrap_or_else(|e| panic!("mkdir themes: {e}"));
+    std::fs::create_dir_all(cat_dir.join("policies-cedar"))
+        .unwrap_or_else(|e| panic!("mkdir policies: {e}"));
+    std::fs::create_dir_all(cat_dir.join("evals-smoke"))
+        .unwrap_or_else(|e| panic!("mkdir evals: {e}"));
+    for key_id in ["root-1", "themes-1", "skills-1", "policies-1", "evals-1"] {
+        generate_signing_key_file(&keys_dir, key_id, true)
+            .unwrap_or_else(|e| panic!("keygen {key_id}: {e}"));
+    }
+
+    let theme = "[themes.demo-dark.chrome]\nbg_canvas = \"#0D1117\"\nfg_primary = \"#F0F6FC\"\naccent_primary = \"#EA580C\"\naccent_on_primary = \"#FFFFFF\"\n";
+    let skill =
+        "# Shared Skill\n\n## Checklist\n\n1. Check signed root.\n2. Confirm airgap default.\n";
+    let cedar = "// Block repo sync changes.\nforbid (principal, action == Action::\"hub_sync\", resource) when { context.config_layer == \"repo\" };\n";
+    let eval_json = "{\"schema_version\":1,\"is_blind_holdout\":false,\"cases\":[{\"id\":\"k1\",\"rule\":\"r == 1\",\"sample\":\"s1\",\"expected\":\"pass\"}]}";
+
+    std::fs::write(cat_dir.join("themes/sharbh.toml"), theme)
+        .unwrap_or_else(|e| panic!("write theme: {e}"));
+    std::fs::write(cat_dir.join("skills/shared.md"), skill)
+        .unwrap_or_else(|e| panic!("write skill: {e}"));
+    std::fs::write(cat_dir.join("policies-cedar/guard.cedar"), cedar)
+        .unwrap_or_else(|e| panic!("write cedar: {e}"));
+    std::fs::write(cat_dir.join("evals-smoke/smoke.json"), eval_json)
+        .unwrap_or_else(|e| panic!("write eval: {e}"));
+
+    let make_manifest = |id: &str, class: &str, ext: &str, bytes: &[u8]| {
+        format!(
+            "{{\"schema_version\":1,\"id\":\"{id}\",\"class\":\"{class}\",\"version\":\"0.0.1\",\"license_spdx\":\"Apache-2.0\",\"sha256\":\"{}\",\"byte_size\":{},\"chunk_size\":0,\"chunk_sha256s\":[],\"mirrors\":[{{\"url\":\"https://hub.sharbh.dev/objects/{id}{ext}\",\"commit_oid\":null,\"provider\":\"r2\"}}],\"canonical_chat_template\":null,\"is_blind_holdout\":false}}",
+            sha256_hex_lower(bytes),
+            bytes.len()
+        )
+    };
+    let sharbh_json = format!(
+        "{{\"root_version\":1,\"snapshot_version\":5,\"timestamp_version\":5,\"revocation_epoch\":1,\"expires_utc_secs\":2000000000,\"root_threshold\":1,\"root_key_ids\":[\"root-1\"],\"target_delegations\":{{\"theme\":{{\"threshold\":1,\"key_ids\":[\"themes-1\"]}},\"skill\":{{\"threshold\":1,\"key_ids\":[\"skills-1\"]}},\"cedar_policy_pack\":{{\"threshold\":1,\"key_ids\":[\"policies-1\"]}},\"eval_smoke_suite\":{{\"threshold\":1,\"key_ids\":[\"evals-1\"]}}}},\"tap_id\":\"hub\",\"listings\":[{{\"id\":\"themes/sharbh\",\"summary\":\"Theme\",\"status\":\"active\"}},{{\"id\":\"skills/shared\",\"summary\":\"Shared\",\"status\":\"active\"}},{{\"id\":\"policies-cedar/guard\",\"summary\":\"Guard\",\"status\":\"active\"}},{{\"id\":\"evals-smoke/smoke\",\"summary\":\"Smoke\",\"status\":\"active\"}}],\"manifests\":[{},{},{},{}]}}",
+        make_manifest("themes/sharbh", "theme", ".toml", theme.as_bytes()),
+        make_manifest("skills/shared", "skill", ".md", skill.as_bytes()),
+        make_manifest(
+            "policies-cedar/guard",
+            "cedar_policy_pack",
+            ".cedar",
+            cedar.as_bytes(),
+        ),
+        make_manifest(
+            "evals-smoke/smoke",
+            "eval_smoke_suite",
+            ".json",
+            eval_json.as_bytes(),
+        ),
+    );
+    let shulni_json = format!(
+        "{{\"root_version\":1,\"snapshot_version\":5,\"timestamp_version\":5,\"revocation_epoch\":1,\"expires_utc_secs\":2000000000,\"root_threshold\":1,\"root_key_ids\":[\"root-1\"],\"target_delegations\":{{\"skill\":{{\"threshold\":1,\"key_ids\":[\"skills-1\"]}}}},\"tap_id\":\"shulni\",\"listings\":[{{\"id\":\"skills/shared\",\"summary\":\"Shared\",\"status\":\"active\"}}],\"manifests\":[{}]}}",
+        make_manifest("skills/shared", "skill", ".md", skill.as_bytes()),
+    );
+    std::fs::write(cat_dir.join("catalog.json"), &sharbh_json)
+        .unwrap_or_else(|e| panic!("write catalog.json: {e}"));
+    std::fs::write(cat_dir.join("shulni.json"), &shulni_json)
+        .unwrap_or_else(|e| panic!("write shulni.json: {e}"));
+
+    publish_catalog_from_files_with_artifacts(
+        &cat_dir.join("catalog.json"),
+        &keys_dir,
+        Some(&cat_dir),
+        &out_dir,
+        1_800_000_000,
+        HubBrand::Sharbh,
+        SiteMode::Market,
+    )
+    .unwrap_or_else(|e| panic!("publish sharbh market: {e}"));
+
+    let checks = [
+        ("themes-sharbh", "Palette &amp; WCAG Contrast Matrix"),
+        ("skills-shared", "Verification Checklist"),
+        ("policies-cedar-guard", "Cedar Policy Rule Summary"),
+        ("evals-smoke-smoke", "Smoke Eval Cases"),
+    ];
+    for (slug, marker) in checks {
+        let html = std::fs::read_to_string(out_dir.join("p").join(slug).join("index.html"))
+            .unwrap_or_else(|e| panic!("read {slug}: {e}"));
+        assert!(html.len() <= 122_880, "{slug} exceeded 122,880 B");
+        assert!(html.contains(marker), "{slug} missing {marker}");
+        assert!(!html.to_ascii_lowercase().contains("<script"));
+        assert!(!html.to_ascii_lowercase().contains("style="));
+        if slug == "skills-shared" {
+            assert!(html.contains("Also Listed On"));
+            assert!(html.contains("https://market.shulni.dev/p/skills-shared/"));
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}
