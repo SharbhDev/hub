@@ -396,6 +396,7 @@ pub(crate) fn is_invisible_format(ch: char) -> bool {
             | '\u{2028}'..='\u{2029}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{E0000}'..='\u{E007F}'
@@ -506,6 +507,8 @@ pub fn validate_display_shard(
             ct_eq_sha256(raw, &digest.sha256, &shard.shard_id)?;
         }
     }
+    let mut seen_coordinates = BTreeSet::new();
+    let mut seen_ids = BTreeSet::new();
     for row in &shard.rows {
         if is_unsafe_text(&row.coordinate)
             || is_unsafe_text(&row.id)
@@ -520,7 +523,12 @@ pub fn validate_display_shard(
                 detail: format!("invalid display row text for '{}'", row.id),
             });
         }
-        if !is_valid_sha256_lower(&row.sha256) {
+        if !seen_coordinates.insert(row.coordinate.as_str()) || !seen_ids.insert(row.id.as_str()) {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("duplicate display row '{}' ({})", row.id, row.coordinate),
+            });
+        }
+        if !is_valid_sha256_lower(&row.sha256) || row.sha256.bytes().all(|b| b == b'0') {
             return Err(HubError::InvalidMetadata {
                 detail: format!("invalid sha256 digest for display row '{}'", row.id),
             });
@@ -670,7 +678,7 @@ fn is_valid_https_wasi_mirror_url(raw: &str) -> bool {
         let Some((ipv6, tail)) = after_open.split_once(']') else {
             return false;
         };
-        if ipv6.is_empty() || !ipv6.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
+        if ipv6.parse::<std::net::Ipv6Addr>().is_err() {
             return false;
         }
         let port = if tail.is_empty() {
@@ -712,7 +720,13 @@ fn is_valid_https_wasi_mirror_url(raw: &str) -> bool {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    !path_only.split('/').any(|seg| seg == "..") && path_only.ends_with(".wasm")
+    !path_only.contains("//")
+        && !path_only.contains("%2e")
+        && !path_only.contains("%2f")
+        && !path_only.contains("%5c")
+        && !path_only.contains("%00")
+        && !path_only.split('/').any(|seg| seg == "." || seg == "..")
+        && path_only.ends_with(".wasm")
 }
 
 /// Validates a `WASI 0.3` plugin's [`WasiCapabilityProof`] and `.wasm` mirror URLs.
@@ -958,11 +972,15 @@ pub fn verify_static_hub_snapshot(
         });
     }
     let revoked_keys: BTreeSet<String> = revocation.revoked_key_ids.iter().cloned().collect();
-    let revoked_manifests: BTreeSet<String> = revocation
-        .revoked_manifest_sha256s
-        .iter()
-        .cloned()
-        .collect();
+    let mut revoked_manifests = BTreeSet::new();
+    for digest in &revocation.revoked_manifest_sha256s {
+        if !is_valid_sha256_lower(digest) {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("invalid revoked_manifest_sha256 '{digest}'"),
+            });
+        }
+        revoked_manifests.insert(digest.clone());
+    }
 
     let (ts_bytes, _) = verify_dsse_threshold(
         "timestamp",
@@ -1045,6 +1063,15 @@ pub fn verify_static_hub_snapshot(
     ct_eq_sha256(&rev_bytes, &snapshot.revocation_sha256, "revocation")?;
     validate_display_shard_digests(&snapshot.display_shards)?;
 
+    if pkg.targets_envelopes.len() != snapshot.targets_versions.len() {
+        return Err(HubError::InvalidMetadata {
+            detail: format!(
+                "targets_envelopes count {} does not match snapshot targets_versions count {}",
+                pkg.targets_envelopes.len(),
+                snapshot.targets_versions.len()
+            ),
+        });
+    }
     let mut next_targets_versions = local_state.targets_versions.clone();
     let mut expected_manifests = BTreeMap::new();
     for (&class, meta) in &snapshot.targets_versions {
@@ -1122,6 +1149,15 @@ pub fn verify_static_hub_snapshot(
         }
     }
 
+    if pkg.manifest_envelopes.len() != expected_manifests.len() {
+        return Err(HubError::InvalidMetadata {
+            detail: format!(
+                "manifest_envelopes count {} does not match expected manifest count {}",
+                pkg.manifest_envelopes.len(),
+                expected_manifests.len()
+            ),
+        });
+    }
     let mut manifests = BTreeMap::new();
     for (id, (class, digest)) in expected_manifests {
         let Some(delegation) = active_root.targets.get(&class) else {
@@ -1760,11 +1796,124 @@ mod tests {
             "https://hub.sharbh.dev:0/plugin.wasm",
             "https://hub.sharbh.dev:+443/plugin.wasm",
             "https://hub.sharbh.dev/objects/plugin.tar.zst",
+            "https://[:::]/objects/plugin.wasm",
+            "https://hub.sharbh.dev/%2e%2e/plugin.wasm",
+            "https://hub.sharbh.dev/a%2fb/plugin.wasm",
+            "https://hub.sharbh.dev/a%5cb/plugin.wasm",
+            "https://hub.sharbh.dev/a%00b/plugin.wasm",
+            "https://hub.sharbh.dev/a//plugin.wasm",
+            "https://hub.sharbh.dev/./plugin.wasm",
+            "https://hub.sharbh.dev/\u{3164}plugin.wasm",
         ] {
             assert!(
                 !is_valid_https_wasi_mirror_url(bad),
                 "WASI mirror URL must reject: {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_smuggled_envelopes_invalid_revocation_digests_and_duplicate_display_rows() {
+        let (root, root_sk, theme_sk, rev, manifest) = base_fixture();
+        let snap = sign_snapshot(
+            &root,
+            &root_sk,
+            &theme_sk,
+            &rev,
+            std::slice::from_ref(&manifest),
+        );
+
+        // 1. Extra smuggled targets_envelope rejected.
+        let mut extra_targets = snap.clone();
+        extra_targets.targets_envelopes.insert(
+            HubArtifactClass::Skill,
+            snap.targets_envelopes[&HubArtifactClass::Theme].clone(),
+        );
+        let extra_targets_json = serde_json::to_vec(&extra_targets).unwrap_or_default();
+        assert!(matches!(
+            verify_static_hub_snapshot(
+                &extra_targets_json,
+                &root,
+                &TufClientState::default(),
+                1_800_000_001,
+                HubVerifyOptions::default(),
+            ),
+            Err(HubError::InvalidMetadata { .. })
+        ));
+
+        // 2. Extra smuggled manifest_envelope rejected.
+        let mut extra_manifest = snap.clone();
+        extra_manifest.manifest_envelopes.insert(
+            "themes/smuggled".to_owned(),
+            snap.manifest_envelopes[&manifest.id].clone(),
+        );
+        let extra_manifest_json = serde_json::to_vec(&extra_manifest).unwrap_or_default();
+        assert!(matches!(
+            verify_static_hub_snapshot(
+                &extra_manifest_json,
+                &root,
+                &TufClientState::default(),
+                1_800_000_001,
+                HubVerifyOptions::default(),
+            ),
+            Err(HubError::InvalidMetadata { .. })
+        ));
+
+        // 3. Uppercase / invalid revocation manifest digest rejected.
+        let mut bad_rev = rev;
+        bad_rev.revoked_manifest_sha256s = vec!["A".repeat(64)];
+        let bad_rev_snap = sign_snapshot(&root, &root_sk, &theme_sk, &bad_rev, &[manifest]);
+        let bad_rev_json = serde_json::to_vec(&bad_rev_snap).unwrap_or_default();
+        assert!(matches!(
+            verify_static_hub_snapshot(
+                &bad_rev_json,
+                &root,
+                &TufClientState::default(),
+                1_800_000_001,
+                HubVerifyOptions::default(),
+            ),
+            Err(HubError::InvalidMetadata { .. })
+        ));
+
+        // 4. Duplicate display shard rows and all-zero sha256 rejected.
+        let row = HubDisplayRow {
+            coordinate: "sharbh-core/themes/sharbh@1.0.0".to_owned(),
+            id: "themes/sharbh".to_owned(),
+            class: HubArtifactClass::Theme,
+            version: "1.0.0".to_owned(),
+            summary: "Theme".to_owned(),
+            license_spdx: "Apache-2.0".to_owned(),
+            trust_tier: HubTrustTier::SignedManifest,
+            status: HubListingStatus::Active,
+            byte_size: 256,
+            sha256: sha256_hex_lower(b"theme-data"),
+        };
+        let dup_shard = HubDisplayShard {
+            schema_version: HUB_DISPLAY_SHARD_SCHEMA_VERSION,
+            shard_id: "themes-0001".to_owned(),
+            facet: "themes".to_owned(),
+            page: 0,
+            total_pages: 1,
+            rows: vec![row.clone(), row.clone()],
+        };
+        assert!(matches!(
+            validate_display_shard(&dup_shard, None, None),
+            Err(HubError::InvalidMetadata { .. })
+        ));
+
+        let mut zero_row = row;
+        zero_row.sha256 = "0".repeat(64);
+        let zero_shard = HubDisplayShard {
+            schema_version: HUB_DISPLAY_SHARD_SCHEMA_VERSION,
+            shard_id: "themes-0001".to_owned(),
+            facet: "themes".to_owned(),
+            page: 0,
+            total_pages: 1,
+            rows: vec![zero_row],
+        };
+        assert!(matches!(
+            validate_display_shard(&zero_shard, None, None),
+            Err(HubError::InvalidMetadata { .. })
+        ));
     }
 }
