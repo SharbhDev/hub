@@ -2,7 +2,7 @@
 //! `hub.*`, `market.*`, and `app.*` static origins (`ADR-0014`, `FF-173`).
 
 use crate::marketplace::{HubBrand, SiteMode};
-use crate::tuf::sha256_hex_lower;
+use crate::tuf::{is_invisible_format, sha256_hex_lower};
 
 const NX_CSS: &str = include_str!("../assets/nx.css");
 
@@ -43,18 +43,77 @@ fn sanitize_css_class_list(raw: &str) -> String {
     out
 }
 
+fn has_safe_http_authority(rest: &str) -> bool {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let (host, port_opt) = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = after_open.split_once(']') else {
+            return false;
+        };
+        if ipv6.is_empty() || !ipv6.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
+            return false;
+        }
+        let port = if tail.is_empty() {
+            None
+        } else if let Some(p) = tail.strip_prefix(':') {
+            Some(p)
+        } else {
+            return false;
+        };
+        (ipv6, port)
+    } else if let Some((h, p)) = authority.split_once(':') {
+        (h, Some(p))
+    } else {
+        (authority, None)
+    };
+    if !authority.starts_with('[')
+        && (host.is_empty()
+            || host.starts_with('-')
+            || host.starts_with('.')
+            || host.ends_with('.')
+            || host.ends_with('-')
+            || host.contains("..")
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'))
+    {
+        return false;
+    }
+    if let Some(port_str) = port_opt {
+        if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        let Ok(port) = port_str.parse::<u16>() else {
+            return false;
+        };
+        if port == 0 {
+            return false;
+        }
+    }
+    true
+}
+
 fn sanitize_link_href(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty()
+        || trimmed.contains('\\')
         || trimmed
             .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'))
+            .any(|c| c == '\0' || c.is_control() || c.is_whitespace() || is_invisible_format(c))
     {
         return String::new();
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("https://") || lower.starts_with("http://") {
-        return escape_html(trimmed);
+    if let Some(rest) = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    {
+        if has_safe_http_authority(rest) {
+            return escape_html(trimmed);
+        }
+        return String::new();
     }
     if trimmed.starts_with("//") || trimmed.contains(':') {
         return String::new();
@@ -1273,5 +1332,40 @@ mod tests {
         });
         assert!(valid_page.contains("href=\"https://market.prangri.dev/\""));
         assert!(valid_page.contains("href=\"/style-abcdef012345.css\""));
+    }
+
+    #[test]
+    fn sanitize_link_href_blocks_tags_backslashes_credentials_and_empty_authorities() {
+        for bad in [
+            "/\\evil.example/a.css",
+            "\\evil.example/a.css",
+            "https://",
+            "https:///path",
+            "https://user:pass@evil.example/",
+            "https://evil.example\\@good.example/",
+            "https://evil.example:0/",
+            "https://market.prangri.dev/a\u{E0041}b",
+            "https://market.prangri.dev/a\u{00AD}b",
+            "https://market.prangri.dev/a\u{0085}b",
+            "/style-\u{2060}abc.css",
+        ] {
+            assert_eq!(
+                sanitize_link_href(bad),
+                "",
+                "sanitize_link_href must reject: {bad:?}"
+            );
+        }
+        assert_eq!(
+            sanitize_link_href("https://market.prangri.dev/p/demo/"),
+            "https://market.prangri.dev/p/demo/"
+        );
+        assert_eq!(
+            sanitize_link_href("http://localhost:8080/style.css"),
+            "http://localhost:8080/style.css"
+        );
+        assert_eq!(
+            sanitize_link_href("/style-abcdef012345.css"),
+            "/style-abcdef012345.css"
+        );
     }
 }
