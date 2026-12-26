@@ -171,13 +171,46 @@ fn print_help() {
     );
 }
 
+fn is_invisible_format_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{2029}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 fn validate_cli_value(flag: &str, raw: &str) -> Result<(), String> {
-    if raw.is_empty() {
+    if raw.trim().is_empty() {
         return Err(format!("{flag} value must not be empty"));
     }
-    if raw.chars().any(char::is_control) {
-        return Err(format!("{flag} value must not contain control characters"));
+    if raw
+        .chars()
+        .any(|c| c.is_control() || is_invisible_format_char(c))
+    {
+        return Err(format!(
+            "{flag} value must not contain control or invisible format characters"
+        ));
     }
+    Ok(())
+}
+
+fn set_bool_flag_once(slot: &mut bool, flag: &str) -> Result<(), String> {
+    if *slot {
+        return Err(format!("duplicate {flag} flag"));
+    }
+    *slot = true;
     Ok(())
 }
 
@@ -251,7 +284,9 @@ fn run_cli<I: IntoIterator<Item = String>>(iter: I) -> Result<(), String> {
                         let raw = take_flag_value(&mut args, "--shards-dir")?;
                         set_flag_once(&mut shards_dir, "--shards-dir", PathBuf::from(raw))?;
                     }
-                    "--allow-wasi-plugins" => allow_wasi_plugins = true,
+                    "--allow-wasi-plugins" => {
+                        set_bool_flag_once(&mut allow_wasi_plugins, "--allow-wasi-plugins")?;
+                    }
                     "--now-utc" => {
                         let raw = take_flag_value(&mut args, "--now-utc")?;
                         let parsed = raw
@@ -453,7 +488,7 @@ fn run_cli<I: IntoIterator<Item = String>>(iter: I) -> Result<(), String> {
                         let raw = take_flag_value(&mut args, "--key-id")?;
                         set_flag_once(&mut key_id, "--key-id", raw)?;
                     }
-                    "--force" => force = true,
+                    "--force" => set_bool_flag_once(&mut force, "--force")?,
                     other => return Err(format!("unknown flag '{other}'")),
                 }
             }
@@ -490,7 +525,7 @@ fn run_cli<I: IntoIterator<Item = String>>(iter: I) -> Result<(), String> {
                         }
                         key_ids.push(raw);
                     }
-                    "--force" => force = true,
+                    "--force" => set_bool_flag_once(&mut force, "--force")?,
                     other => return Err(format!("unknown flag '{other}'")),
                 }
             }
@@ -705,8 +740,6 @@ fn run_cli<I: IntoIterator<Item = String>>(iter: I) -> Result<(), String> {
             let manifests = [manifest];
             let font_css = match fonts_dir.as_deref() {
                 Some(dir) => {
-                    fs::create_dir_all(&out)
-                        .map_err(|e| format!("mkdir {}: {e}", out.display()))?;
                     let (_emitted, css) = hub::webfont::stage_webfonts(dir, &out)
                         .map_err(|e| format!("stage webfonts: {e}"))?;
                     css
@@ -910,6 +943,36 @@ mod tests {
             ][..],
             &["demo-publish", "--out", "o", "--fonts-dir"][..],
             &["demo-publish", "--out", "o\n"][..],
+            &["demo-publish", "--out", "   "][..],
+            &["demo-publish", "--out", "o\u{202E}x"][..],
+            &["demo-publish", "--out", "o\u{3164}x"][..],
+            &[
+                "verify",
+                "--snapshot",
+                "a",
+                "--root",
+                "b",
+                "--allow-wasi-plugins",
+                "--allow-wasi-plugins",
+            ][..],
+            &[
+                "keygen",
+                "--keys-dir",
+                "k",
+                "--key-id",
+                "a",
+                "--force",
+                "--force",
+            ][..],
+            &[
+                "pack-keys",
+                "--keys-dir",
+                "k",
+                "--out",
+                "o",
+                "--force",
+                "--force",
+            ][..],
         ] {
             assert!(
                 run_strs(bad).is_err(),
