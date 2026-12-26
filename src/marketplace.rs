@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_DISPLAY_SUMMARY_BYTES: usize = 512;
 const MAX_PACKAGE_SLUG_BYTES: usize = 128;
+const MAX_PREVIEW_REL_PATH_BYTES: usize = 256;
 const MAX_THEME_PREVIEW_VARIANTS: usize = 16;
 const MAX_CEDAR_PREVIEW_RULES: usize = 64;
 const MAX_CEDAR_RULE_LINES: usize = 64;
@@ -312,6 +313,21 @@ fn is_valid_facet(raw: &str) -> bool {
         && bytes
             .iter()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(*b, b'-' | b'_'))
+}
+
+fn is_safe_preview_rel_path(raw: &str) -> bool {
+    if raw.is_empty()
+        || raw.len() > MAX_PREVIEW_REL_PATH_BYTES
+        || is_unsafe_text(raw)
+        || raw.starts_with('/')
+        || raw.ends_with('/')
+        || raw.contains('\\')
+        || raw.contains(':')
+    {
+        return false;
+    }
+    raw.split('/')
+        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
 fn validate_summary(raw: &str, id: &str) -> Result<(), HubError> {
@@ -1778,10 +1794,27 @@ pub fn build_marketplace_shards_with_context(
         });
     }
 
-    let revoked: BTreeSet<&str> = revoked_manifest_sha256s
-        .iter()
-        .map(String::as_str)
-        .collect();
+    let mut revoked: BTreeSet<&str> = BTreeSet::new();
+    for digest in revoked_manifest_sha256s {
+        if !is_valid_sha256_lower(digest) {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("invalid revoked manifest sha256 '{digest}'"),
+            });
+        }
+        revoked.insert(digest.as_str());
+    }
+    for (id, preview) in source_previews {
+        if !is_safe_preview_rel_path(&preview.rel_path) {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("unsafe source preview path for '{id}'"),
+            });
+        }
+        if preview.content.contains('\0') {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("source preview content contains NUL byte for '{id}'"),
+            });
+        }
+    }
     let mut meta_by_id: BTreeMap<&str, &CatalogListingMeta> = BTreeMap::new();
     for meta in listings {
         if is_unsafe_text(&meta.id) {
@@ -1809,6 +1842,22 @@ pub fn build_marketplace_shards_with_context(
     let mut by_facet: BTreeMap<String, Vec<HubDisplayRow>> = BTreeMap::new();
 
     for manifest in manifests {
+        if is_unsafe_text(&manifest.id)
+            || is_unsafe_text(&manifest.version)
+            || is_unsafe_text(&manifest.license_spdx)
+        {
+            return Err(HubError::InvalidMetadata {
+                detail: format!(
+                    "manifest '{}' contains empty or unsafe id, version, or license_spdx",
+                    manifest.id
+                ),
+            });
+        }
+        if !is_valid_sha256_lower(&manifest.sha256) {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("invalid sha256 for manifest '{}'", manifest.id),
+            });
+        }
         if !manifest_ids.insert(manifest.id.as_str()) {
             return Err(HubError::InvalidMetadata {
                 detail: format!("duplicate manifest id '{}'", manifest.id),
@@ -1883,6 +1932,14 @@ pub fn build_marketplace_shards_with_context(
                 ),
             });
         };
+        if is_unsafe_text(version) || is_unsafe_text(license_spdx) {
+            return Err(HubError::InvalidMetadata {
+                detail: format!(
+                    "tombstone listing '{}' has empty or unsafe version or license_spdx",
+                    meta.id
+                ),
+            });
+        }
         if !is_valid_sha256_lower(sha256) {
             return Err(HubError::InvalidMetadata {
                 detail: format!("invalid sha256 for tombstone listing '{}'", meta.id),
@@ -2406,6 +2463,175 @@ permit (principal, action == Action::\"second\", resource);
         );
         assert!(html.contains("rel=\"noopener noreferrer\">Shulni Market</a>"));
         assert!(!html.contains("Sharbh Market</a>"));
-        assert_eq!(html.matches("https://market.shulni.dev/p/skills-demo/").count(), 2);
+        assert_eq!(
+            html.matches("https://market.shulni.dev/p/skills-demo/")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn build_marketplace_shards_rejects_unsafe_manifest_tombstone_revocation_and_preview() {
+        use super::{CatalogListingMeta, build_marketplace_shards_with_context};
+        use crate::tuf::HubManifest;
+        use std::collections::BTreeMap;
+
+        let valid_sha = "a".repeat(64);
+        let base_manifest = HubManifest {
+            schema_version: 1,
+            id: "skills/demo".to_owned(),
+            class: HubArtifactClass::Skill,
+            version: "1.0.0".to_owned(),
+            license_spdx: "Apache-2.0".to_owned(),
+            sha256: valid_sha.clone(),
+            byte_size: 16,
+            chunk_size: 16,
+            chunk_sha256s: vec![valid_sha.clone()],
+            mirrors: Vec::new(),
+            canonical_chat_template: None,
+            is_blind_holdout: false,
+            wasi_capability_proof: None,
+        };
+
+        let mut bad_manifest = base_manifest.clone();
+        bad_manifest.version = "1.0.0\u{202E}".to_owned();
+        assert!(
+            build_marketplace_shards_with_context(
+                "hub",
+                &[bad_manifest],
+                &[],
+                &[],
+                1,
+                1,
+                0,
+                HubBrand::Sharbh,
+                SiteMode::Hub,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                "",
+            )
+            .is_err()
+        );
+
+        let mut bad_sha_manifest = base_manifest.clone();
+        bad_sha_manifest.sha256 = "not-a-sha256".to_owned();
+        assert!(
+            build_marketplace_shards_with_context(
+                "hub",
+                &[bad_sha_manifest],
+                &[],
+                &[],
+                1,
+                1,
+                0,
+                HubBrand::Sharbh,
+                SiteMode::Hub,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                "",
+            )
+            .is_err()
+        );
+
+        let bad_tombstone = CatalogListingMeta {
+            id: "skills/removed".to_owned(),
+            facet: None,
+            summary: "Removed".to_owned(),
+            status: HubListingStatus::Tombstone,
+            class: Some(HubArtifactClass::Skill),
+            version: Some("1.0.0\n".to_owned()),
+            license_spdx: Some("MIT".to_owned()),
+            byte_size: Some(16),
+            sha256: Some(valid_sha.clone()),
+        };
+        assert!(
+            build_marketplace_shards_with_context(
+                "hub",
+                std::slice::from_ref(&base_manifest),
+                &[bad_tombstone],
+                &[],
+                1,
+                1,
+                0,
+                HubBrand::Sharbh,
+                SiteMode::Hub,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                "",
+            )
+            .is_err()
+        );
+
+        assert!(
+            build_marketplace_shards_with_context(
+                "hub",
+                std::slice::from_ref(&base_manifest),
+                &[],
+                &["UPPERCASE".to_owned()],
+                1,
+                1,
+                0,
+                HubBrand::Sharbh,
+                SiteMode::Hub,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                "",
+            )
+            .is_err()
+        );
+
+        let mut bad_previews = BTreeMap::new();
+        bad_previews.insert(
+            "skills/demo".to_owned(),
+            PackageSourcePreview {
+                rel_path: "../etc/passwd".to_owned(),
+                content: "ok".to_owned(),
+                truncated: false,
+            },
+        );
+        assert!(
+            build_marketplace_shards_with_context(
+                "hub",
+                std::slice::from_ref(&base_manifest),
+                &[],
+                &[],
+                1,
+                1,
+                0,
+                HubBrand::Sharbh,
+                SiteMode::Hub,
+                &bad_previews,
+                &BTreeMap::new(),
+                "",
+            )
+            .is_err()
+        );
+
+        let mut nul_previews = BTreeMap::new();
+        nul_previews.insert(
+            "skills/demo".to_owned(),
+            PackageSourcePreview {
+                rel_path: "skills/demo.md".to_owned(),
+                content: "hello\0world".to_owned(),
+                truncated: false,
+            },
+        );
+        assert!(
+            build_marketplace_shards_with_context(
+                "hub",
+                &[base_manifest],
+                &[],
+                &[],
+                1,
+                1,
+                0,
+                HubBrand::Sharbh,
+                SiteMode::Hub,
+                &nul_previews,
+                &BTreeMap::new(),
+                "",
+            )
+            .is_err()
+        );
     }
 }
