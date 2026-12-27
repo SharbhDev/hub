@@ -9,7 +9,7 @@
 
 Create eight Cloudflare Pages projects before live deploy (`app.sharbh.dev` stays on Cloudflare Tunnel):
 
-| Project Name | Custom Domain | Catalog Source (`SharbhDev/catalog`) |
+| Project Name | Custom Domain | Catalog Source (`Tantrh/catalog`) |
 | :--- | :--- | :--- |
 | `sharbh-hub` | `https://hub.sharbh.dev/` | `catalog.json` |
 | `sharbh-market` | `https://market.sharbh.dev/` | `catalog.json` |
@@ -40,7 +40,7 @@ srx-hub pack-keys --keys-dir ./hub-keys --out ./srx-hub-keys.json
 3. Upload the packed file to GitHub Actions secret `SRX_HUB_KEYS_JSON`:
 
 ```text
-gh secret set SRX_HUB_KEYS_JSON -R SharbhDev/hub < ./srx-hub-keys.json
+gh secret set SRX_HUB_KEYS_JSON -R Tantrh/hub < ./srx-hub-keys.json
 ```
 
 4. Delete the packed local JSON file after upload:
@@ -51,8 +51,8 @@ rm -f ./srx-hub-keys.json
 
 ## Cloudflare Secrets and Live Dispatch
 
-1. Store a scoped Cloudflare Pages Edit API token in `CLOUDFLARE_API_TOKEN` on `SharbhDev/hub`.
-2. Store the target Cloudflare account identifier in `CLOUDFLARE_ACCOUNT_ID` on `SharbhDev/hub`.
+1. Store a scoped Cloudflare Pages Edit API token in `CLOUDFLARE_API_TOKEN` on `Tantrh/hub`.
+2. Store the target Cloudflare account identifier in `CLOUDFLARE_ACCOUNT_ID` on `Tantrh/hub`.
 3. Trigger `.github/workflows/pages.yml` with `publish_live=true` to deploy all eight origins (subsequent pushes to `main`, `catalog-updated` dispatches, and the 6-hour schedule deploy automatically).
 4. Verify each live signed snapshot with `srx` (uses the compiled-in pinned `root-1` key; `--root` is optional for custom roots):
 
@@ -62,11 +62,11 @@ srx hub sync --brand shulni --egress-tier internet_relay --dest ./shulni-snapsho
 srx hub sync --brand prangri --egress-tier internet_relay --dest ./prangri-snapshot.json
 ```
 
-5. Optionally add a fine-grained PAT (`Contents: Read/Write` on `SharbhDev/hub`) as secret `HUB_DISPATCH_TOKEN` on `SharbhDev/catalog` for immediate push-to-deploy.
+5. Optionally add a fine-grained PAT (`Contents: Read/Write` on `Tantrh/hub`) as secret `HUB_DISPATCH_TOKEN` on `Tantrh/catalog` for immediate push-to-deploy.
 
 ## Key Rotation and Offline Root Rules
 
 * Keep an encrypted offline backup of `root-1.key` outside Git and outside CI runners.
 * Never commit `.key` files or packed `srx-hub-keys.json` files to Git.
-* Increment `root_version` and `revocation_epoch` in `SharbhDev/catalog` on every key rotation.
+* Increment `root_version` and `revocation_epoch` in `Tantrh/catalog` on every key rotation.
 * Re-run `srx-hub pack-keys` and replace `SRX_HUB_KEYS_JSON` after rotation.

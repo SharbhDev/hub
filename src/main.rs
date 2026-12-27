@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 #![deny(rust_2018_idioms)]
 
-//! CLI entrypoint for `srx-hub` (`SharbhDev/hub`).
+//! CLI entrypoint for `srx-hub` (`Tantrh/hub`).
 
 use ed25519_dalek::SigningKey;
 use hub::dsse::TufRoleDelegation;

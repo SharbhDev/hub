@@ -7,9 +7,9 @@
 
 ## Overview
 
-`SharbhDev/hub` builds `srx-hub`, a pure-Rust (`Apache-2.0`) static catalog publisher and verifier for Sharbh (`ADR-0014`).
+`Tantrh/hub` builds `srx-hub`, a pure-Rust (`Apache-2.0`) static catalog publisher and verifier for Sharbh (`ADR-0014`).
 It publishes a deterministic `< 2 MiB` signed catalog snapshot (`hub.sharbh.dev`) across Cloudflare Pages and Git sparse-index mirrors.
-Canonical `Apache-2.0` themes, skills, and `Cedar` policy packs live in [SharbhDev/catalog](https://github.com/SharbhDev/catalog).
+Canonical `Apache-2.0` themes, skills, and `Cedar` policy packs live in [Tantrh/catalog](https://github.com/Tantrh/catalog).
 Multi-gigabyte model weight blobs stay federated on external HTTPS mirrors (Cloudflare R2, `OCI` 1.1 registries, S3, or Hugging Face mirrors).
 
 ## Trust Model and Rules
@@ -23,7 +23,7 @@ Multi-gigabyte model weight blobs stay federated on external HTTPS mirrors (Clou
 
 ## Automated Static Build and Cloudflare Pages Deploy
 
-Workflow [.github/workflows/pages.yml](.github/workflows/pages.yml) checks out [SharbhDev/catalog](https://github.com/SharbhDev/catalog), builds all eight origins (`sharbh-hub`, `sharbh-market`, `shulni-hub`, `shulni-market`, `shulni-app`, `prangri-hub`, `prangri-market`, `prangri-app`; `mandrh` stays staged until post-`MN-1`), verifies `TUF` + `DSSE` signatures and display shard digests, enforces `snapshot.json <= 2 MiB`, enforces `<= 120 KiB` gzip per HTML page, forbids `.js`, `.wasm`, `<script>`, inline `style=`, `<input type="search">`, and `/all/`, checks `default-src 'none'`, `img-src 'self'`, and `connect-src 'none'` in `_headers`, and runs an ephemeral-key dry-run publish across all eight origins on every run.
+Workflow [.github/workflows/pages.yml](.github/workflows/pages.yml) checks out [Tantrh/catalog](https://github.com/Tantrh/catalog), builds all eight origins (`sharbh-hub`, `sharbh-market`, `shulni-hub`, `shulni-market`, `shulni-app`, `prangri-hub`, `prangri-market`, `prangri-app`; `mandrh` stays staged until post-`MN-1`), verifies `TUF` + `DSSE` signatures and display shard digests, enforces `snapshot.json <= 2 MiB`, enforces `<= 120 KiB` gzip per HTML page, forbids `.js`, `.wasm`, `<script>`, inline `style=`, `<input type="search">`, and `/all/`, checks `default-src 'none'`, `img-src 'self'`, and `connect-src 'none'` in `_headers`, and runs an ephemeral-key dry-run publish across all eight origins on every run.
 `app.sharbh.dev` stays on Cloudflare Tunnel behind Access.
 It runs on push to `main`, on `repository_dispatch` (`catalog-updated`), every six hours (`cron: "17 */6 * * *"`), or via `workflow_dispatch` with `publish_live=true`.
 It deploys live to Cloudflare Pages when `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set.

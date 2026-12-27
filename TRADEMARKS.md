@@ -8,7 +8,7 @@ This repository is licensed under `Apache-2.0` (`LICENSE`). Under Section 6 of `
 
 ## Rules
 
-* **Official marks:** `Sharbh`, `Shulni`, and `Prangri` denote official distributions published by `SharbhDev`.
+* **Official marks:** `Tantrh`, `Sharbh`, `Shulni`, `Prangri`, and `Mandrh` denote official distributions published by `Tantrh`.
 * **Technical prefix note:** `srx` is used strictly as a technical CLI and crate prefix pending trademark clearance (`design/sovereignty.md`).
 * **Modified forks:** Forks that modify source code must rename binary display brands and remove official emblems so users do not confuse the fork with an official release.
 * **Nominative use:** Accurate factual statements such as "compatible with Sharbh Hub" or "built on Sharbh Hub" are permitted.

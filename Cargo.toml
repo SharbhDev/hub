@@ -4,7 +4,7 @@ version = "0.0.1"
 edition = "2024"
 rust-version = "1.92.0"
 license = "Apache-2.0"
-repository = "https://github.com/SharbhDev/hub"
+repository = "https://github.com/Tantrh/hub"
 authors = ["Sarvex ☠ Jatasra <sarvex.jatasra@gmail.com>"]
 description = "Pure-Rust Apache-2.0 static TUF + DSSE signed catalog, SigV4 R2 presigner, WASI 0.3 manifest, and FF-173 0 B JS marketplace tool for Sharbh Hub."
 

@@ -102,9 +102,9 @@ impl HubBrand {
 
     pub const fn repo_url(self) -> &'static str {
         match self {
-            Self::Sharbh => "https://github.com/SharbhDev/sharbh",
-            Self::Shulni => "https://github.com/SharbhDev/shulni",
-            Self::Prangri => "https://github.com/SharbhDev/prangri",
+            Self::Sharbh => "https://github.com/Tantrh/sharbh",
+            Self::Shulni => "https://github.com/Tantrh/shulni",
+            Self::Prangri => "https://github.com/Tantrh/prangri",
         }
     }
 

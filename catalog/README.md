@@ -7,8 +7,8 @@
 
 ## Purpose
 
-Canonical source artifacts and Trinity catalog files (`catalog.json`, `shulni.json`, `prangri.json`) live in [SharbhDev/catalog](https://github.com/SharbhDev/catalog).
-`.github/workflows/pages.yml` checks out `SharbhDev/catalog` into `_catalog/` automatically during CI builds.
+Canonical source artifacts and Trinity catalog files (`catalog.json`, `shulni.json`, `prangri.json`) live in [Tantrh/catalog](https://github.com/Tantrh/catalog).
+`.github/workflows/pages.yml` checks out `Tantrh/catalog` into `_catalog/` automatically during CI builds.
 For each Trinity brand (`sharbh`, `shulni`, `prangri`), the workflow resolves catalog files in this order:
 
 1. `catalog/${brand}.json`
@@ -16,7 +16,7 @@ For each Trinity brand (`sharbh`, `shulni`, `prangri`), the workflow resolves ca
 3. `_catalog/${brand}.json`
 4. `_catalog/catalog.json` (for `sharbh` only)
 
-Place local override files here only when testing a candidate catalog before pushing to `SharbhDev/catalog`.
+Place local override files here only when testing a candidate catalog before pushing to `Tantrh/catalog`.
 Do not commit private Ed25519 signing keys to Git.
 
 ## Required GitHub Secrets and Variables

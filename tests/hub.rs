@@ -1725,7 +1725,7 @@ fn cli_publish_with_artifacts_dir_emits_objects_source_preview_and_rejects_tampe
                 "chunk_sha256s": [],
                 "mirrors": [
                     {"url": "https://hub.sharbh.dev/objects/themes/demo.toml", "commit_oid": null, "provider": "r2"},
-                    {"url": "https://raw.githubusercontent.com/SharbhDev/catalog/main/themes/demo.toml", "commit_oid": null, "provider": "github"}
+                    {"url": "https://raw.githubusercontent.com/Tantrh/catalog/main/themes/demo.toml", "commit_oid": null, "provider": "github"}
                 ],
                 "canonical_chat_template": null,
                 "is_blind_holdout": false
