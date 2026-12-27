@@ -40,16 +40,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Checkout SharbhDev/catalog
+      - name: Checkout Tantrh/catalog
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: SharbhDev/catalog
+          repository: Tantrh/catalog
           path: _catalog
 
       - name: Sparse-checkout Sharbh font generator
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: SharbhDev/sharbh
+          repository: Tantrh/sharbh
           ref: main
           path: .sharbh-fonts
           sparse-checkout: |
@@ -217,7 +217,7 @@ jobs:
             fi
           done
 
-      - name: Verify SharbhDev/catalog dry-run publish across all 8 Trinity origins
+      - name: Verify Tantrh/catalog dry-run publish across all 8 Trinity origins
         run: |
           set -eu
           KEYS_DIR="$RUNNER_TEMP/catalog-dryrun-keys"
