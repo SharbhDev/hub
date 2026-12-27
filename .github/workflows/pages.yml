@@ -53,7 +53,7 @@ jobs:
           ref: main
           path: .sharbh-fonts
           sparse-checkout: |
-            crates/srx-font
+            tools/srx-font
             crates/srx-icons
 
       - name: Install stable Rust toolchain
@@ -63,7 +63,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Build Sharbh Nerd Font web subsets
-        run: cargo run --release --manifest-path .sharbh-fonts/crates/srx-font/Cargo.toml -- web-subset --out-dir target/web-fonts
+        run: cargo run --release --manifest-path .sharbh-fonts/tools/srx-font/Cargo.toml -- web-subset --out-dir target/web-fonts
 
       - name: Build srx-hub release binary
         run: cargo build --release --locked --bin srx-hub
