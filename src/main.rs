@@ -10,7 +10,7 @@ use hub::marketplace::{
 };
 use hub::ops::{
     generate_signing_key_file, pack_signing_keys_json, presign_from_env,
-    publish_catalog_from_files_with_fonts, verify_catalog_artifacts,
+    publish_catalog_from_files_with_fonts, unpack_signing_keys_json, verify_catalog_artifacts,
 };
 use hub::publish::emit_static_site_dir_with_fonts;
 use hub::tuf::{
@@ -164,6 +164,7 @@ fn print_help() {
     );
     println!("  srx-hub keygen --keys-dir <dir> --key-id <id> [--force]");
     println!("  srx-hub pack-keys --keys-dir <dir> --out <path> [--key-id <id>...] [--force]");
+    println!("  srx-hub unpack-keys --keys-dir <dir> [--env <VAR>] [--stdin] [--force]");
     println!("  srx-hub catalog-check --catalog <path> [--artifacts-dir <dir>]");
     println!("  srx-hub webseed-hash --file <path> [--piece-length <bytes>] [--url <https-url>]");
     println!(
@@ -508,6 +509,55 @@ fn run_cli<I: IntoIterator<Item = String>>(iter: I) -> Result<(), String> {
                 "packed {} signing key(s) into {} (0600): {summary}",
                 pubkeys.len(),
                 out.display()
+            );
+            Ok(())
+        }
+        "unpack-keys" => {
+            let mut keys_dir: Option<PathBuf> = None;
+            let mut env_name: Option<String> = None;
+            let mut use_stdin = false;
+            let mut force = false;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--keys-dir" => {
+                        let raw = take_flag_value(&mut args, "--keys-dir")?;
+                        set_flag_once(&mut keys_dir, "--keys-dir", PathBuf::from(raw))?;
+                    }
+                    "--env" => {
+                        let raw = take_flag_value(&mut args, "--env")?;
+                        set_flag_once(&mut env_name, "--env", raw)?;
+                    }
+                    "--stdin" => use_stdin = true,
+                    "--force" => force = true,
+                    other => return Err(format!("unknown flag '{other}'")),
+                }
+            }
+            if use_stdin && env_name.is_some() {
+                return Err("pass either --env or --stdin, not both".to_owned());
+            }
+            let Some(kdir) = keys_dir else {
+                return Err("--keys-dir is required".to_owned());
+            };
+            let raw_json = if use_stdin {
+                let mut buf = zeroize::Zeroizing::new(String::new());
+                std::io::stdin()
+                    .take(128 * 1024)
+                    .read_to_string(&mut buf)
+                    .map_err(|e| format!("read stdin: {e}"))?;
+                buf
+            } else {
+                let var = env_name.as_deref().unwrap_or("SRX_HUB_KEYS_JSON");
+                zeroize::Zeroizing::new(
+                    std::env::var(var)
+                        .map_err(|_| format!("missing environment variable '{var}'"))?,
+                )
+            };
+            let unpacked = unpack_signing_keys_json(&raw_json, &kdir, force)
+                .map_err(|e| e.to_string())?;
+            println!(
+                "OK: unpacked {} key(s): {}",
+                unpacked.len(),
+                unpacked.join(", ")
             );
             Ok(())
         }

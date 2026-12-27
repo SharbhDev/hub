@@ -1167,6 +1167,88 @@ pub fn pack_signing_keys_json(
     Ok(pubkeys)
 }
 
+/// Unpacks an `SRX_HUB_KEYS_JSON` object into restricted (`0600`) `<key_id>.key` files.
+/// Validates every key ID and hex seed without echoing secret bytes in errors or return values.
+pub fn unpack_signing_keys_json(
+    raw_json: &str,
+    keys_dir: &Path,
+    force: bool,
+) -> Result<Vec<String>, HubOpsError> {
+    if let Ok(meta) = fs::symlink_metadata(keys_dir) {
+        if meta.file_type().is_symlink() {
+            return Err(HubOpsError::SymlinkRejected {
+                path: keys_dir.display().to_string(),
+            });
+        }
+        if !meta.file_type().is_dir() {
+            return Err(HubOpsError::Io {
+                path: keys_dir.display().to_string(),
+                detail: "keys_dir must be a real directory".to_owned(),
+            });
+        }
+    } else {
+        fs::create_dir_all(keys_dir).map_err(|e| HubOpsError::Io {
+            path: keys_dir.display().to_string(),
+            detail: e.to_string(),
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(keys_dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
+                HubOpsError::Io {
+                    path: keys_dir.display().to_string(),
+                    detail: e.to_string(),
+                }
+            })?;
+        }
+    }
+    check_no_symlink(keys_dir)?;
+
+    let entries: BTreeMap<String, String> =
+        serde_json::from_str(raw_json).map_err(|_| HubOpsError::Parse {
+            detail: "SRX_HUB_KEYS_JSON must be a JSON object mapping key_id to hex seed".to_owned(),
+        })?;
+    if entries.is_empty() {
+        return Err(HubOpsError::Parse {
+            detail: "SRX_HUB_KEYS_JSON must contain at least one signing key".to_owned(),
+        });
+    }
+
+    let mut unpacked = Vec::with_capacity(entries.len());
+    for (key_id, raw_seed) in entries {
+        validate_key_id(&key_id)?;
+        let key_path = keys_dir.join(format!("{key_id}.key"));
+        let trimmed = Zeroizing::new(raw_seed.trim().to_owned());
+        if trimmed.len() != 64 {
+            return Err(HubOpsError::InvalidKeySeed {
+                path: key_path.display().to_string(),
+            });
+        }
+        let bytes = trimmed.as_bytes();
+        let mut all_zero = true;
+        for i in 0..32 {
+            let hi = hex_nibble(bytes[i * 2]).ok_or_else(|| HubOpsError::InvalidKeySeed {
+                path: key_path.display().to_string(),
+            })?;
+            let lo = hex_nibble(bytes[i * 2 + 1]).ok_or_else(|| HubOpsError::InvalidKeySeed {
+                path: key_path.display().to_string(),
+            })?;
+            if (hi | lo) != 0 {
+                all_zero = false;
+            }
+        }
+        if all_zero {
+            return Err(HubOpsError::InvalidKeySeed {
+                path: key_path.display().to_string(),
+            });
+        }
+        let content = Zeroizing::new(format!("{}\n", *trimmed));
+        write_file_atomic_nofollow(&key_path, content.as_bytes(), true, force)?;
+        unpacked.push(key_id);
+    }
+    Ok(unpacked)
+}
+
 /// Summary emitted by [`verify_catalog_artifacts`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogCheckReport {
@@ -1451,6 +1533,50 @@ mod ops_hardening_tests {
                 Err(HubOpsError::SymlinkRejected { .. })
             ));
         }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn unpack_signing_keys_round_trips_and_rejects_bad_inputs_without_leaks() {
+        let base = std::env::temp_dir().join(format!("srx-hub-unpack-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let src_dir = base.join("src-keys");
+        let dst_dir = base.join("dst-keys");
+        let bundle = base.join("bundle.json");
+        let ids: Vec<String> = vec!["root-1".to_owned(), "themes-1".to_owned()];
+        for id in &ids {
+            assert!(generate_signing_key_file(&src_dir, id, true).is_ok());
+        }
+        let packed = pack_signing_keys_json(&src_dir, &ids, &bundle, true);
+        assert!(packed.is_ok());
+        let Ok(raw_json) = fs::read_to_string(&bundle) else {
+            panic!("bundle missing");
+        };
+        let unpacked = unpack_signing_keys_json(&raw_json, &dst_dir, true);
+        assert_eq!(unpacked.ok(), Some(ids.clone()));
+        for id in &ids {
+            let path = dst_dir.join(format!("{id}.key"));
+            let loaded = load_signing_key_file(&path);
+            assert!(loaded.is_ok());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = fs::symlink_metadata(&path) {
+                    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+                }
+            }
+        }
+
+        let secret = "deadbeef_secret_not_hex_marker";
+        let bad_hex = format!(r#"{{"root-1":"{secret}"}}"#);
+        let err = unpack_signing_keys_json(&bad_hex, &dst_dir, true);
+        assert!(matches!(err, Err(HubOpsError::InvalidKeySeed { .. })));
+        if let Err(e) = err {
+            assert!(!e.to_string().contains(secret));
+        }
+        let bad_id = format!(r#"{{"../escape":"{}"}}"#, "1".repeat(64));
+        assert!(unpack_signing_keys_json(&bad_id, &dst_dir, true).is_err());
+
         let _ = fs::remove_dir_all(&base);
     }
 }
