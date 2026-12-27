@@ -552,8 +552,8 @@ fn run_cli<I: IntoIterator<Item = String>>(iter: I) -> Result<(), String> {
                         .map_err(|_| format!("missing environment variable '{var}'"))?,
                 )
             };
-            let unpacked = unpack_signing_keys_json(&raw_json, &kdir, force)
-                .map_err(|e| e.to_string())?;
+            let unpacked =
+                unpack_signing_keys_json(&raw_json, &kdir, force).map_err(|e| e.to_string())?;
             println!(
                 "OK: unpacked {} key(s): {}",
                 unpacked.len(),
