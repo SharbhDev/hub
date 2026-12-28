@@ -1,0 +1,253 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: "Create the GitHub Release as a draft"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      channel: ${{ steps.meta.outputs.channel }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Resolve version and validate tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          TAG="v${VERSION}"
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            REF_TAG="${GITHUB_REF#refs/tags/}"
+            if [[ "${REF_TAG}" == "${TAG}" || "${REF_TAG}" =~ ^v${VERSION//./\\.}-r[0-9]+$ ]]; then
+              TAG="${REF_TAG}"
+            else
+              echo "ERROR: Git tag '${REF_TAG}' does not match VERSION '${VERSION}'."
+              exit 1
+            fi
+          fi
+          if [[ "${VERSION}" == *"-alpha."* ]]; then
+            PRERELEASE="true"
+            CHANNEL="alpha"
+          elif [[ "${VERSION}" == *"-beta."* ]]; then
+            PRERELEASE="true"
+            CHANNEL="beta"
+          elif [[ "${VERSION}" == *"-rc."* ]]; then
+            PRERELEASE="true"
+            CHANNEL="rc"
+          elif [[ "${TAG}" =~ -r[0-9]+$ ]]; then
+            PRERELEASE="true"
+            CHANNEL="alpha"
+          else
+            PRERELEASE="false"
+            CHANNEL="stable"
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease=${PRERELEASE}" >> "${GITHUB_OUTPUT}"
+          echo "channel=${CHANNEL}" >> "${GITHUB_OUTPUT}"
+          echo "Planned hub release: ${TAG} (prerelease=${PRERELEASE}, channel=${CHANNEL})"
+
+      - name: Verify formatting, clippy, and tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test --all-targets
+          cargo clippy --manifest-path tools/release-xtask/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path tools/release-xtask/Cargo.toml
+
+  build-macos:
+    needs: plan
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build and smoke-test macOS archives
+        run: |
+          cargo run --manifest-path tools/release-xtask/Cargo.toml -- dist --triple aarch64-apple-darwin --triple x86_64-apple-darwin --profile dist --out "dist/v${{ needs.plan.outputs.version }}"
+          cargo run --manifest-path tools/release-xtask/Cargo.toml -- smoke --archive "dist/v${{ needs.plan.outputs.version }}/hub-v${{ needs.plan.outputs.version }}-aarch64-apple-darwin.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dist-macos
+          path: dist/v${{ needs.plan.outputs.version }}/hub-v${{ needs.plan.outputs.version }}-*-apple-darwin.tar.gz
+          retention-days: 7
+
+  build-linux-x64:
+    needs: plan
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build and smoke-test Linux x64 archive
+        run: |
+          cargo run --manifest-path tools/release-xtask/Cargo.toml -- dist --triple x86_64-unknown-linux-gnu --profile dist --out "dist/v${{ needs.plan.outputs.version }}"
+          cargo run --manifest-path tools/release-xtask/Cargo.toml -- smoke --archive "dist/v${{ needs.plan.outputs.version }}/hub-v${{ needs.plan.outputs.version }}-x86_64-unknown-linux-gnu.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dist-linux-x64
+          path: dist/v${{ needs.plan.outputs.version }}/hub-v${{ needs.plan.outputs.version }}-x86_64-unknown-linux-gnu.tar.gz
+          retention-days: 7
+
+  build-linux-arm64:
+    needs: plan
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build and smoke-test Linux arm64 archive
+        run: |
+          cargo run --manifest-path tools/release-xtask/Cargo.toml -- dist --triple aarch64-unknown-linux-gnu --profile dist --out "dist/v${{ needs.plan.outputs.version }}"
+          cargo run --manifest-path tools/release-xtask/Cargo.toml -- smoke --archive "dist/v${{ needs.plan.outputs.version }}/hub-v${{ needs.plan.outputs.version }}-aarch64-unknown-linux-gnu.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dist-linux-arm64
+          path: dist/v${{ needs.plan.outputs.version }}/hub-v${{ needs.plan.outputs.version }}-aarch64-unknown-linux-gnu.tar.gz
+          retention-days: 7
+
+  build-windows-x64:
+    needs: plan
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build and smoke-test Windows x64 archive
+        run: |
+          cargo run --manifest-path tools/release-xtask/Cargo.toml -- dist --triple x86_64-pc-windows-msvc --profile dist --out "dist/v${{ needs.plan.outputs.version }}"
+          cargo run --manifest-path tools/release-xtask/Cargo.toml -- smoke --archive "dist/v${{ needs.plan.outputs.version }}/hub-v${{ needs.plan.outputs.version }}-x86_64-pc-windows-msvc.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dist-windows-x64
+          path: dist/v${{ needs.plan.outputs.version }}/hub-v${{ needs.plan.outputs.version }}-x86_64-pc-windows-msvc.zip
+          retention-days: 7
+
+  build-windows-arm64:
+    needs: plan
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build and smoke-test Windows arm64 archive
+        run: |
+          cargo run --manifest-path tools/release-xtask/Cargo.toml -- dist --triple aarch64-pc-windows-msvc --profile dist --out "dist/v${{ needs.plan.outputs.version }}"
+          cargo run --manifest-path tools/release-xtask/Cargo.toml -- smoke --archive "dist/v${{ needs.plan.outputs.version }}/hub-v${{ needs.plan.outputs.version }}-aarch64-pc-windows-msvc.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dist-windows-arm64
+          path: dist/v${{ needs.plan.outputs.version }}/hub-v${{ needs.plan.outputs.version }}-aarch64-pc-windows-msvc.zip
+          retention-days: 7
+
+  assemble-and-release:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: [plan, build-macos, build-linux-x64, build-linux-arm64, build-windows-x64, build-windows-arm64]
+    runs-on: ubuntu-22.04
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: dist/v${{ needs.plan.outputs.version }}
+          merge-multiple: true
+
+      - name: Assemble manifests and SHA256SUMS
+        run: |
+          cargo run --manifest-path tools/release-xtask/Cargo.toml -- assemble --out "dist/v${{ needs.plan.outputs.version }}" --tag "${{ needs.plan.outputs.tag }}"
+
+      - name: Sign SHA256SUMS with SSHSIG and verify
+        env:
+          RELEASE_SSH_KEY: ${{ secrets.SHARBH_RELEASE_SSH_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${RELEASE_SSH_KEY}" ]]; then
+            echo "ERROR: SHARBH_RELEASE_SSH_KEY not configured; refusing unsigned release." >&2
+            exit 1
+          fi
+          KEY_PATH="$(mktemp)"
+          trap 'rm -f "${KEY_PATH}"' EXIT
+          printf '%s\n' "${RELEASE_SSH_KEY}" > "${KEY_PATH}"
+          chmod 600 "${KEY_PATH}"
+          ssh-keygen -Y sign -f "${KEY_PATH}" -n file "dist/v${{ needs.plan.outputs.version }}/SHA256SUMS"
+          ssh-keygen -Y verify -f .srx/allowed_signers -I sarvex@hub -n file -s "dist/v${{ needs.plan.outputs.version }}/SHA256SUMS.sig" < "dist/v${{ needs.plan.outputs.version }}/SHA256SUMS"
+
+      - name: Verify assembled release checksums and manifests
+        run: |
+          cargo run --manifest-path tools/release-xtask/Cargo.toml -- verify --out "dist/v${{ needs.plan.outputs.version }}"
+
+      - name: Attest SLSA v1 build provenance
+        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v2
+        with:
+          subject-path: |
+            dist/v${{ needs.plan.outputs.version }}/hub-v${{ needs.plan.outputs.version }}-*.tar.gz
+            dist/v${{ needs.plan.outputs.version }}/hub-v${{ needs.plan.outputs.version }}-*.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUT_DIR: dist/v${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+          DRAFT: ${{ inputs.draft }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          FLAGS=(--repo "${GITHUB_REPOSITORY}" --title "hub ${TAG}" --generate-notes)
+          if [[ "${PRERELEASE}" == "true" ]]; then
+            FLAGS+=(--prerelease)
+          fi
+          if [[ "${DRAFT}" == "true" ]]; then
+            FLAGS+=(--draft)
+          fi
+          gh release create "${TAG}" \
+            "${OUT_DIR}"/hub-v"${VERSION}"-*.tar.gz \
+            "${OUT_DIR}"/hub-v"${VERSION}"-*.zip \
+            "${OUT_DIR}/release-v${VERSION}.json" \
+            "${OUT_DIR}/channel-${CHANNEL}.json" \
+            "${OUT_DIR}/SHA256SUMS" \
+            "${OUT_DIR}/SHA256SUMS.sig" \
+            "${FLAGS[@]}"

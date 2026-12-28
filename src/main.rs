@@ -170,6 +170,12 @@ fn print_help() {
     println!(
         "  srx-hub demo-publish --out <dir> [--fonts-dir <dir>] [--brand <sharbh|shulni|prangri>] [--mode <hub|market|app>]"
     );
+    println!("  srx-hub --version");
+    println!("  srx-hub --help");
+}
+
+fn format_version() -> String {
+    format!("srx-hub {}", env!("CARGO_PKG_VERSION"))
 }
 
 fn validate_cli_value(flag: &str, raw: &str) -> Result<(), String> {
@@ -230,6 +236,13 @@ fn run_cli<I: IntoIterator<Item = String>>(iter: I) -> Result<(), String> {
                 return Err(format!("unexpected argument '{extra}' after {cmd}"));
             }
             print_help();
+            Ok(())
+        }
+        "--version" | "-V" => {
+            if let Some(extra) = args.next() {
+                return Err(format!("unexpected argument '{extra}' after {cmd}"));
+            }
+            println!("{}", format_version());
             Ok(())
         }
         "verify" => {
@@ -1008,5 +1021,16 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_flags_accept_clean_invocation_and_reject_extra_args() {
+        assert_eq!(
+            format_version(),
+            format!("srx-hub {}", env!("CARGO_PKG_VERSION"))
+        );
+        assert!(run_strs(&["--version"]).is_ok());
+        assert!(run_strs(&["-V"]).is_ok());
+        assert!(run_strs(&["--version", "extra"]).is_err());
     }
 }
