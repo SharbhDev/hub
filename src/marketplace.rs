@@ -7,10 +7,19 @@ use crate::tuf::{
     HubListingStatus, HubManifest, HubTrustTier, is_invisible_format, is_valid_sha256_lower,
     is_valid_tap_id, sha256_hex_lower, validate_display_shard,
 };
+use crate::ui::escape_html;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_DISPLAY_SUMMARY_BYTES: usize = 512;
+const MAX_PACKAGE_SLUG_BYTES: usize = 128;
+const MAX_PREVIEW_REL_PATH_BYTES: usize = 256;
+const MAX_THEME_PREVIEW_VARIANTS: usize = 16;
+const MAX_CEDAR_PREVIEW_RULES: usize = 64;
+const MAX_CEDAR_RULE_LINES: usize = 64;
+const MAX_EVAL_PREVIEW_CASES: usize = 64;
+const MAX_CHECKLIST_PREVIEW_ITEMS: usize = 64;
+const MAX_PREVIEW_CELL_CHARS: usize = 256;
 const INDEX_INLINE_FILTER_CAP: usize = 48;
 const INDEX_PAGINATED_PREVIEW_CAP: usize = 24;
 const MAX_FACET_SLOTS: usize = 16;
@@ -207,28 +216,16 @@ pub struct GeneratedMarketplace {
     pub index_html: String,
 }
 
-fn escape_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 pub(crate) fn package_slug(raw: &str) -> String {
     sanitize_slug(raw)
 }
 
 fn sanitize_slug(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
+    let mut out = String::with_capacity(raw.len().min(MAX_PACKAGE_SLUG_BYTES));
     for ch in raw.chars() {
+        if out.len() >= MAX_PACKAGE_SLUG_BYTES {
+            break;
+        }
         if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
             out.push(ch.to_ascii_lowercase());
         } else {
@@ -318,6 +315,21 @@ fn is_valid_facet(raw: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(*b, b'-' | b'_'))
 }
 
+fn is_safe_preview_rel_path(raw: &str) -> bool {
+    if raw.is_empty()
+        || raw.len() > MAX_PREVIEW_REL_PATH_BYTES
+        || is_unsafe_text(raw)
+        || raw.starts_with('/')
+        || raw.ends_with('/')
+        || raw.contains('\\')
+        || raw.contains(':')
+    {
+        return false;
+    }
+    raw.split('/')
+        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
 fn validate_summary(raw: &str, id: &str) -> Result<(), HubError> {
     if raw.len() > MAX_DISPLAY_SUMMARY_BYTES
         || raw
@@ -364,7 +376,8 @@ fn pretty_facet_label(facet: &str) -> String {
 
 fn friendly_listing_title(id: &str) -> String {
     let raw = id.rsplit('/').next().unwrap_or(id);
-    raw.split(['-', '_'])
+    let joined = raw
+        .split(['-', '_'])
         .filter(|s| !s.is_empty())
         .map(|part| match part.to_ascii_lowercase().as_str() {
             "ste100" => "STE-100".to_owned(),
@@ -399,7 +412,16 @@ fn friendly_listing_title(id: &str) -> String {
             }
         })
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    if joined.is_empty() {
+        if raw.is_empty() {
+            id.to_owned()
+        } else {
+            raw.to_owned()
+        }
+    } else {
+        joined
+    }
 }
 
 fn compute_global_package_slugs(shards: &[GeneratedDisplayShard]) -> BTreeMap<String, String> {
@@ -460,6 +482,42 @@ fn wcag_contrast_ratio(fg_hex: &str, bg_hex: &str) -> Option<f64> {
     Some((hi + 0.05) / (lo + 0.05))
 }
 
+fn truncate_preview_text(raw: &str, max_chars: usize) -> String {
+    let mut chars = raw.chars();
+    let mut out = String::new();
+    for _ in 0..max_chars {
+        let Some(ch) = chars.next() else {
+            return out;
+        };
+        out.push(ch);
+    }
+    if chars.next().is_some() {
+        out.push_str("...");
+    }
+    out
+}
+
+fn extract_toml_hex_value(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix('"')
+        && let Some((quoted, _)) = rest.split_once('"')
+    {
+        return quoted.trim();
+    }
+    if let Some(rest) = trimmed.strip_prefix('\'')
+        && let Some((quoted, _)) = rest.split_once('\'')
+    {
+        return quoted.trim();
+    }
+    trimmed.trim_matches('"')
+}
+
+fn starts_with_cedar_keyword(line: &str, keyword: &str) -> bool {
+    line.strip_prefix(keyword).is_some_and(|rest| {
+        rest.is_empty() || rest.starts_with('(') || rest.starts_with(char::is_whitespace)
+    })
+}
+
 fn render_theme_contrast_card(content: &str) -> String {
     let mut chrome_maps: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     let mut active_variant: Option<String> = None;
@@ -490,8 +548,12 @@ fn render_theme_contrast_card(content: &str) -> String {
             continue;
         };
         let clean_key = key.trim();
-        let clean_val = val.trim().trim_matches('"');
+        let clean_val = extract_toml_hex_value(val);
         if parse_hex_rgb(clean_val).is_some() {
+            if !chrome_maps.contains_key(variant) && chrome_maps.len() >= MAX_THEME_PREVIEW_VARIANTS
+            {
+                continue;
+            }
             chrome_maps
                 .entry(variant.clone())
                 .or_default()
@@ -548,8 +610,9 @@ fn render_theme_contrast_card(content: &str) -> String {
 fn render_cedar_policy_card(content: &str) -> String {
     let mut pending_comment = String::new();
     let mut rules: Vec<(&str, String, String, String)> = Vec::new();
-    let mut chars = content.lines().peekable();
-    while let Some(raw_line) = chars.next() {
+    let mut total_rules = 0usize;
+    let mut lines = content.lines().peekable();
+    while let Some(raw_line) = lines.next() {
         let trimmed = raw_line.trim();
         if let Some(comment) = trimmed.strip_prefix("//") {
             let text = comment.trim();
@@ -558,20 +621,38 @@ fn render_cedar_policy_card(content: &str) -> String {
             }
             continue;
         }
-        let effect = if trimmed.starts_with("forbid") {
+        let effect = if starts_with_cedar_keyword(trimmed, "forbid") {
             "forbid"
-        } else if trimmed.starts_with("permit") {
+        } else if starts_with_cedar_keyword(trimmed, "permit") {
             "permit"
         } else {
             continue;
         };
         let mut block = String::from(trimmed);
-        while !block.contains(';') {
-            let Some(next_line) = chars.next() else {
+        let mut block_lines = 1usize;
+        while !block.contains(';') && block_lines < MAX_CEDAR_RULE_LINES {
+            let Some(&next_line) = lines.peek() else {
                 break;
             };
+            let next_trimmed = next_line.trim();
+            if starts_with_cedar_keyword(next_trimmed, "forbid")
+                || starts_with_cedar_keyword(next_trimmed, "permit")
+            {
+                break;
+            }
+            let _ = lines.next();
             block.push(' ');
-            block.push_str(next_line.trim());
+            block.push_str(next_trimmed);
+            block_lines += 1;
+        }
+        total_rules += 1;
+        let intent = if pending_comment.is_empty() {
+            "Signed Cedar rule".to_owned()
+        } else {
+            std::mem::take(&mut pending_comment)
+        };
+        if rules.len() >= MAX_CEDAR_PREVIEW_RULES {
+            continue;
         }
         let action_summary = block
             .find("action")
@@ -579,7 +660,7 @@ fn render_cedar_policy_card(content: &str) -> String {
                 let tail = &block[start..];
                 let end = tail.find([',', ')']).unwrap_or(tail.len());
                 let raw = tail[..end].trim();
-                (!raw.is_empty()).then(|| raw.to_owned())
+                (!raw.is_empty()).then(|| truncate_preview_text(raw, MAX_PREVIEW_CELL_CHARS))
             })
             .unwrap_or_else(|| "all actions".to_owned());
         let condition = block
@@ -589,15 +670,15 @@ fn render_cedar_policy_card(content: &str) -> String {
                 let open = tail.find('{')?;
                 let close = tail.rfind('}')?;
                 let inner = tail.get(open + 1..close)?.trim();
-                (!inner.is_empty()).then(|| inner.to_owned())
+                (!inner.is_empty()).then(|| truncate_preview_text(inner, MAX_PREVIEW_CELL_CHARS))
             })
             .unwrap_or_else(|| "unconditional".to_owned());
-        let intent = if pending_comment.is_empty() {
-            "Signed Cedar rule".to_owned()
-        } else {
-            std::mem::take(&mut pending_comment)
-        };
-        rules.push((effect, action_summary, condition, intent));
+        rules.push((
+            effect,
+            action_summary,
+            condition,
+            truncate_preview_text(&intent, MAX_PREVIEW_CELL_CHARS),
+        ));
     }
     if rules.is_empty() {
         return String::new();
@@ -616,8 +697,15 @@ fn render_cedar_policy_card(content: &str) -> String {
             escape_html(&intent),
         ));
     }
+    let summary_note = if total_rules > MAX_CEDAR_PREVIEW_RULES {
+        format!(
+            "Showing first {MAX_CEDAR_PREVIEW_RULES} of {total_rules} parsed rule declarations from the verified <code>.cedar</code> policy pack."
+        )
+    } else {
+        "Parsed rule declarations from the verified <code>.cedar</code> policy pack.".to_owned()
+    };
     format!(
-        "<div class=\"section-head\"><div><h2>Cedar Policy Rule Summary</h2><p>Parsed rule declarations from the verified <code>.cedar</code> policy pack.</p></div></div>\n\
+        "<div class=\"section-head\"><div><h2>Cedar Policy Rule Summary</h2><p>{summary_note}</p></div></div>\n\
 <div class=\"insight-panel\"><div class=\"table-wrap\"><table class=\"data-table\">\
 <thead><tr><th>Effect</th><th>Actions</th><th>Condition</th><th>Intent</th></tr></thead>\
 <tbody>\n{rows_html}</tbody></table></div></div>\n"
@@ -638,40 +726,55 @@ fn render_eval_smoke_card(content: &str) -> String {
         .get("is_blind_holdout")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    let suite_note = if holdout {
+    let base_note = if holdout {
         "Blind holdout suite."
     } else {
         "Public smoke suite (non-holdout)."
     };
+    let suite_note = if cases.len() > MAX_EVAL_PREVIEW_CASES {
+        format!(
+            "{base_note} Showing first {MAX_EVAL_PREVIEW_CASES} of {} cases.",
+            cases.len()
+        )
+    } else {
+        base_note.to_owned()
+    };
     let mut rows_html = String::new();
-    for case in cases {
-        let id = case
-            .get("id")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("-");
-        let rule = case
-            .get("rule")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("-");
-        let sample = case
-            .get("sample")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("-");
-        let expected = case
+    for case in cases.iter().take(MAX_EVAL_PREVIEW_CASES) {
+        let id = truncate_preview_text(
+            case.get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("-"),
+            MAX_PREVIEW_CELL_CHARS,
+        );
+        let rule = truncate_preview_text(
+            case.get("rule")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("-"),
+            MAX_PREVIEW_CELL_CHARS,
+        );
+        let sample = truncate_preview_text(
+            case.get("sample")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("-"),
+            MAX_PREVIEW_CELL_CHARS,
+        );
+        let expected_raw = case
             .get("expected")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("-");
-        let badge_cls = if expected.contains("deny") || expected.contains("reject") {
+        let expected = truncate_preview_text(expected_raw, MAX_PREVIEW_CELL_CHARS);
+        let badge_cls = if expected_raw.contains("deny") || expected_raw.contains("reject") {
             "badge badge-warn"
         } else {
             "badge badge-ok"
         };
         rows_html.push_str(&format!(
             "<tr><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td><span class=\"{badge_cls}\">{}</span></td></tr>\n",
-            escape_html(id),
-            escape_html(rule),
-            escape_html(sample),
-            escape_html(expected),
+            escape_html(&id),
+            escape_html(&rule),
+            escape_html(&sample),
+            escape_html(&expected),
         ));
     }
     format!(
@@ -703,7 +806,11 @@ fn render_skill_checklist_card(content: &str) -> String {
         if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
             let step = rest.trim();
             if !step.is_empty() {
-                items.push(format!("<li>{}</li>", escape_html(step)));
+                if items.len() >= MAX_CHECKLIST_PREVIEW_ITEMS {
+                    break;
+                }
+                let bounded = truncate_preview_text(step, MAX_PREVIEW_CELL_CHARS);
+                items.push(format!("<li>{}</li>", escape_html(&bounded)));
             }
         }
     }
@@ -899,17 +1006,25 @@ fn render_package_detail_html(
         }
         None => String::new(),
     };
-    let (peer_hero_html, peer_meta_row) = if peer_brands.is_empty() {
+    let mut unique_peers: Vec<HubBrand> = Vec::new();
+    for &peer in peer_brands {
+        if peer != brand && !unique_peers.contains(&peer) {
+            unique_peers.push(peer);
+        }
+    }
+    let (peer_hero_html, peer_meta_row) = if unique_peers.is_empty() {
         (String::new(), String::new())
     } else {
         let mut pills = String::new();
-        for &peer in peer_brands {
-            let peer_href = match mode {
-                SiteMode::Hub => format!("{}marketplace/p/{slug}/", peer.hub_url()),
-                SiteMode::Market | SiteMode::App => format!("{}p/{slug}/", peer.market_url()),
+        for peer in unique_peers {
+            let (peer_href, peer_site_label) = match mode {
+                SiteMode::Hub => (format!("{}marketplace/p/{slug}/", peer.hub_url()), "Hub"),
+                SiteMode::Market | SiteMode::App => {
+                    (format!("{}p/{slug}/", peer.market_url()), "Market")
+                }
             };
             pills.push_str(&format!(
-                "<a class=\"peer-pill\" href=\"{}\">{} Hub</a>",
+                "<a class=\"peer-pill\" href=\"{}\" rel=\"noopener noreferrer\">{} {peer_site_label}</a>",
                 escape_html(&peer_href),
                 peer.display_name(),
             ));
@@ -940,7 +1055,7 @@ fn render_package_detail_html(
 <div class=\"btn-row\">\
 <a class=\"btn btn-primary\" href=\"{facet_href}\">Back to {}</a>\
 <a class=\"btn\" href=\"{market_rel}\">All Marketplace</a>\
-<a class=\"btn\" href=\"{}\">{name} Hub</a>\
+<a class=\"btn\" href=\"{}\" rel=\"noopener noreferrer\">{name} Hub</a>\
 </div>\n\
 {term_stage}\
 </section>\n\
@@ -1166,7 +1281,7 @@ fn render_shard_html(
 <div class=\"catalog-endpoints\">\
 <a class=\"endpoint-chip\" href=\"../\">All Marketplace</a>\
 <a class=\"endpoint-chip\" href=\"/shards/{shard_id_esc}.json\">shards/{shard_id_esc}.json</a>\
-<a class=\"endpoint-chip\" href=\"{}\">{} Hub</a>\
+<a class=\"endpoint-chip\" href=\"{}\" rel=\"noopener noreferrer\">{} Hub</a>\
 </div>\n\
 {tap_switcher}\n\
 </div>",
@@ -1679,10 +1794,27 @@ pub fn build_marketplace_shards_with_context(
         });
     }
 
-    let revoked: BTreeSet<&str> = revoked_manifest_sha256s
-        .iter()
-        .map(String::as_str)
-        .collect();
+    let mut revoked: BTreeSet<&str> = BTreeSet::new();
+    for digest in revoked_manifest_sha256s {
+        if !is_valid_sha256_lower(digest) {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("invalid revoked manifest sha256 '{digest}'"),
+            });
+        }
+        revoked.insert(digest.as_str());
+    }
+    for (id, preview) in source_previews {
+        if !is_safe_preview_rel_path(&preview.rel_path) {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("unsafe source preview path for '{id}'"),
+            });
+        }
+        if preview.content.contains('\0') {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("source preview content contains NUL byte for '{id}'"),
+            });
+        }
+    }
     let mut meta_by_id: BTreeMap<&str, &CatalogListingMeta> = BTreeMap::new();
     for meta in listings {
         if is_unsafe_text(&meta.id) {
@@ -1710,6 +1842,22 @@ pub fn build_marketplace_shards_with_context(
     let mut by_facet: BTreeMap<String, Vec<HubDisplayRow>> = BTreeMap::new();
 
     for manifest in manifests {
+        if is_unsafe_text(&manifest.id)
+            || is_unsafe_text(&manifest.version)
+            || is_unsafe_text(&manifest.license_spdx)
+        {
+            return Err(HubError::InvalidMetadata {
+                detail: format!(
+                    "manifest '{}' contains empty or unsafe id, version, or license_spdx",
+                    manifest.id
+                ),
+            });
+        }
+        if !is_valid_sha256_lower(&manifest.sha256) {
+            return Err(HubError::InvalidMetadata {
+                detail: format!("invalid sha256 for manifest '{}'", manifest.id),
+            });
+        }
         if !manifest_ids.insert(manifest.id.as_str()) {
             return Err(HubError::InvalidMetadata {
                 detail: format!("duplicate manifest id '{}'", manifest.id),
@@ -1784,6 +1932,14 @@ pub fn build_marketplace_shards_with_context(
                 ),
             });
         };
+        if is_unsafe_text(version) || is_unsafe_text(license_spdx) {
+            return Err(HubError::InvalidMetadata {
+                detail: format!(
+                    "tombstone listing '{}' has empty or unsafe version or license_spdx",
+                    meta.id
+                ),
+            });
+        }
         if !is_valid_sha256_lower(sha256) {
             return Err(HubError::InvalidMetadata {
                 detail: format!("invalid sha256 for tombstone listing '{}'", meta.id),
@@ -2215,5 +2371,267 @@ when {
             "Prangri CVD Proof"
         );
         assert_eq!(friendly_listing_title("themes/aranya"), "Aranya");
+        assert_eq!(friendly_listing_title("themes/---"), "---");
+    }
+
+    #[test]
+    fn preview_cards_enforce_bounds_word_boundaries_and_toml_comments() {
+        let theme_toml = "\
+[themes.demo-dark.chrome]
+bg_canvas = \"#0D1117\" # dark canvas
+fg_primary = \"#F0F6FC\" # primary ink
+";
+        let theme_preview = PackageSourcePreview {
+            rel_path: "themes/demo.toml".to_owned(),
+            content: theme_toml.to_owned(),
+            truncated: false,
+        };
+        let theme_card = render_structured_artifact_card(HubArtifactClass::Theme, &theme_preview);
+        assert!(theme_card.contains("#0D1117"));
+        assert!(theme_card.contains("#F0F6FC"));
+
+        let cedar = "\
+// Not a real rule keyword.
+forbid_override = true;
+permitted_mode = \"strict\";
+// Unterminated rule should not swallow next rule.
+forbid (principal, action == Action::\"first\", resource)
+// Valid rule follows.
+permit (principal, action == Action::\"second\", resource);
+";
+        let cedar_preview = PackageSourcePreview {
+            rel_path: "policies-cedar/edge.cedar".to_owned(),
+            content: cedar.to_owned(),
+            truncated: false,
+        };
+        let cedar_card =
+            render_structured_artifact_card(HubArtifactClass::CedarPolicyPack, &cedar_preview);
+        assert_eq!(cedar_card.matches("<tr><td><span class=\"badge").count(), 2);
+        assert!(cedar_card.contains("first"));
+        assert!(cedar_card.contains("second"));
+        assert!(!cedar_card.contains("forbid_override"));
+
+        let mut many_cases = Vec::new();
+        for idx in 0..80 {
+            many_cases.push(format!(
+                r#"{{"id":"c{idx}","rule":"r","sample":"s","expected":"allow"}}"#
+            ));
+        }
+        let eval_preview = PackageSourcePreview {
+            rel_path: "evals-smoke/many.json".to_owned(),
+            content: format!(r#"{{"cases":[{}]}}"#, many_cases.join(",")),
+            truncated: false,
+        };
+        let eval_card =
+            render_structured_artifact_card(HubArtifactClass::EvalSmokeSuite, &eval_preview);
+        assert!(eval_card.contains("Showing first 64 of 80 cases."));
+        assert_eq!(eval_card.matches("<tr><td><code>c").count(), 64);
+    }
+
+    #[test]
+    fn peer_taps_deduplicate_exclude_self_and_slugs_are_bounded() {
+        let long_slug = super::sanitize_slug(&"a".repeat(256));
+        assert_eq!(long_slug.len(), super::MAX_PACKAGE_SLUG_BYTES);
+
+        let row = HubDisplayRow {
+            id: "skills/demo".to_owned(),
+            class: HubArtifactClass::Skill,
+            coordinate: "hub/skills/demo@0.0.1".to_owned(),
+            version: "0.0.1".to_owned(),
+            sha256: "b".repeat(64),
+            byte_size: 16,
+            license_spdx: "Apache-2.0".to_owned(),
+            trust_tier: HubTrustTier::SignedManifest,
+            status: HubListingStatus::Active,
+            summary: "Demo".to_owned(),
+        };
+        let html = render_package_detail_html(
+            &row,
+            "skills-demo",
+            "skill",
+            "skill",
+            &[],
+            None,
+            &[HubBrand::Sharbh, HubBrand::Shulni, HubBrand::Shulni],
+            &[],
+            1,
+            5,
+            1,
+            HubBrand::Sharbh,
+            SiteMode::Market,
+            "",
+        );
+        assert!(html.contains("rel=\"noopener noreferrer\">Shulni Market</a>"));
+        assert!(!html.contains("Sharbh Market</a>"));
+        assert_eq!(
+            html.matches("https://market.shulni.dev/p/skills-demo/")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn build_marketplace_shards_rejects_unsafe_manifest_tombstone_revocation_and_preview() {
+        use super::{CatalogListingMeta, build_marketplace_shards_with_context};
+        use crate::tuf::HubManifest;
+        use std::collections::BTreeMap;
+
+        let valid_sha = "a".repeat(64);
+        let base_manifest = HubManifest {
+            schema_version: 1,
+            id: "skills/demo".to_owned(),
+            class: HubArtifactClass::Skill,
+            version: "1.0.0".to_owned(),
+            license_spdx: "Apache-2.0".to_owned(),
+            sha256: valid_sha.clone(),
+            byte_size: 16,
+            chunk_size: 16,
+            chunk_sha256s: vec![valid_sha.clone()],
+            mirrors: Vec::new(),
+            canonical_chat_template: None,
+            is_blind_holdout: false,
+            wasi_capability_proof: None,
+        };
+
+        let mut bad_manifest = base_manifest.clone();
+        bad_manifest.version = "1.0.0\u{202E}".to_owned();
+        assert!(
+            build_marketplace_shards_with_context(
+                "hub",
+                &[bad_manifest],
+                &[],
+                &[],
+                1,
+                1,
+                0,
+                HubBrand::Sharbh,
+                SiteMode::Hub,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                "",
+            )
+            .is_err()
+        );
+
+        let mut bad_sha_manifest = base_manifest.clone();
+        bad_sha_manifest.sha256 = "not-a-sha256".to_owned();
+        assert!(
+            build_marketplace_shards_with_context(
+                "hub",
+                &[bad_sha_manifest],
+                &[],
+                &[],
+                1,
+                1,
+                0,
+                HubBrand::Sharbh,
+                SiteMode::Hub,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                "",
+            )
+            .is_err()
+        );
+
+        let bad_tombstone = CatalogListingMeta {
+            id: "skills/removed".to_owned(),
+            facet: None,
+            summary: "Removed".to_owned(),
+            status: HubListingStatus::Tombstone,
+            class: Some(HubArtifactClass::Skill),
+            version: Some("1.0.0\n".to_owned()),
+            license_spdx: Some("MIT".to_owned()),
+            byte_size: Some(16),
+            sha256: Some(valid_sha.clone()),
+        };
+        assert!(
+            build_marketplace_shards_with_context(
+                "hub",
+                std::slice::from_ref(&base_manifest),
+                &[bad_tombstone],
+                &[],
+                1,
+                1,
+                0,
+                HubBrand::Sharbh,
+                SiteMode::Hub,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                "",
+            )
+            .is_err()
+        );
+
+        assert!(
+            build_marketplace_shards_with_context(
+                "hub",
+                std::slice::from_ref(&base_manifest),
+                &[],
+                &["UPPERCASE".to_owned()],
+                1,
+                1,
+                0,
+                HubBrand::Sharbh,
+                SiteMode::Hub,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                "",
+            )
+            .is_err()
+        );
+
+        let mut bad_previews = BTreeMap::new();
+        bad_previews.insert(
+            "skills/demo".to_owned(),
+            PackageSourcePreview {
+                rel_path: "../etc/passwd".to_owned(),
+                content: "ok".to_owned(),
+                truncated: false,
+            },
+        );
+        assert!(
+            build_marketplace_shards_with_context(
+                "hub",
+                std::slice::from_ref(&base_manifest),
+                &[],
+                &[],
+                1,
+                1,
+                0,
+                HubBrand::Sharbh,
+                SiteMode::Hub,
+                &bad_previews,
+                &BTreeMap::new(),
+                "",
+            )
+            .is_err()
+        );
+
+        let mut nul_previews = BTreeMap::new();
+        nul_previews.insert(
+            "skills/demo".to_owned(),
+            PackageSourcePreview {
+                rel_path: "skills/demo.md".to_owned(),
+                content: "hello\0world".to_owned(),
+                truncated: false,
+            },
+        );
+        assert!(
+            build_marketplace_shards_with_context(
+                "hub",
+                &[base_manifest],
+                &[],
+                &[],
+                1,
+                1,
+                0,
+                HubBrand::Sharbh,
+                SiteMode::Hub,
+                &nul_previews,
+                &BTreeMap::new(),
+                "",
+            )
+            .is_err()
+        );
     }
 }

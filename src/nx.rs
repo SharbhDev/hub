@@ -167,25 +167,112 @@ fn esc(raw: &str) -> String {
     out
 }
 
+fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{2029}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn has_safe_http_authority(rest: &str) -> bool {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let (host, port_opt) = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = after_open.split_once(']') else {
+            return false;
+        };
+        if ipv6.is_empty() || !ipv6.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
+            return false;
+        }
+        let port = if tail.is_empty() {
+            None
+        } else if let Some(p) = tail.strip_prefix(':') {
+            Some(p)
+        } else {
+            return false;
+        };
+        (ipv6, port)
+    } else if let Some((h, p)) = authority.split_once(':') {
+        (h, Some(p))
+    } else {
+        (authority, None)
+    };
+    if !authority.starts_with('[')
+        && (host.is_empty()
+            || host.starts_with('-')
+            || host.starts_with('.')
+            || host.ends_with('.')
+            || host.ends_with('-')
+            || host.contains("..")
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'))
+    {
+        return false;
+    }
+    if let Some(port_str) = port_opt {
+        if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        let Ok(port) = port_str.parse::<u16>() else {
+            return false;
+        };
+        if port == 0 {
+            return false;
+        }
+    }
+    true
+}
+
 fn safe_id(raw: &str) -> String {
-    raw.chars()
+    let cleaned: String = raw
+        .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect()
+        .collect();
+    if cleaned.is_empty() {
+        "nx".to_owned()
+    } else {
+        cleaned
+    }
 }
 
 fn safe_href(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+    if trimmed.is_empty()
+        || trimmed.contains('\\')
+        || trimmed
+            .chars()
+            .any(|c| c == '\0' || c.is_control() || c.is_whitespace() || is_invisible_format(c))
+    {
         return "#".to_owned();
     }
     let lower = trimmed.to_ascii_lowercase();
-    let is_safe_root_rel =
-        trimmed.starts_with('/') && !trimmed.starts_with("//") && !trimmed.starts_with("/\\");
-    if is_safe_root_rel
-        || trimmed.starts_with('#')
-        || lower.starts_with("https://")
-        || lower.starts_with("http://")
+    if let Some(rest) = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
     {
+        return if has_safe_http_authority(rest) {
+            esc(trimmed)
+        } else {
+            "#".to_owned()
+        };
+    }
+    let is_safe_root_rel = trimmed.starts_with('/') && !trimmed.starts_with("//");
+    if is_safe_root_rel || trimmed.starts_with('#') {
         esc(trimmed)
     } else {
         "#".to_owned()
@@ -484,9 +571,18 @@ pub fn render_flow(flow: &NxFlow<'_>) -> String {
     );
     let box_w = 180i32;
     let gap = 22i32;
-    for (idx, node) in flow.nodes.iter().take(4).enumerate() {
+    let node_count = flow.nodes.len().min(4);
+    for (idx, node) in flow.nodes.iter().take(node_count).enumerate() {
         let x = 7 + (idx as i32) * (box_w + gap);
-        let nid = safe_id(node.id);
+        let nid = if node
+            .id
+            .chars()
+            .any(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            safe_id(node.id)
+        } else {
+            format!("nx-node-{}", idx + 1)
+        };
         let tone = node.tone.suffix();
         let _ = writeln!(
             out,
@@ -505,7 +601,7 @@ pub fn render_flow(flow: &NxFlow<'_>) -> String {
             x + 14,
             esc(node.sub),
         );
-        if idx < flow.nodes.len().min(4) - 1 {
+        if idx + 1 < node_count {
             let ex0 = x + box_w;
             let ex1 = ex0 + gap - 4;
             let ax = ex0 + gap;
@@ -723,5 +819,26 @@ mod tests {
         assert_eq!(safe_href("/docs/"), "/docs/");
         assert_eq!(safe_href("#section"), "#section");
         assert_eq!(safe_href("https://sharbh.dev/"), "https://sharbh.dev/");
+        assert_eq!(safe_href("https://user:pass@evil.example/"), "#");
+        assert_eq!(safe_href("https://evil.example\\@good.example/"), "#");
+        assert_eq!(safe_href("https://"), "#");
+        assert_eq!(safe_href("https:///path"), "#");
+        assert_eq!(safe_href("https://evil.example/a b"), "#");
+        assert_eq!(safe_href("https://evil.example/a\u{0085}b"), "#");
+        assert_eq!(safe_href("https://evil.example/a\u{202E}b"), "#");
+        assert_eq!(safe_href("https://evil.example/a\u{E0041}b"), "#");
+    }
+
+    #[test]
+    fn safe_id_uses_non_empty_fallback_and_empty_flow_renders_safely() {
+        assert_eq!(safe_id(""), "nx");
+        assert_eq!(safe_id("!!!\"<>"), "nx");
+        let svg = render_flow(&NxFlow {
+            id: "!!!",
+            aria_label: "Empty",
+            nodes: &[],
+        });
+        assert!(svg.contains("id=\"nx\""));
+        assert!(!svg.contains("id=\"\""));
     }
 }
