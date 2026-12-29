@@ -42,6 +42,29 @@ See [catalog/README.md](catalog/README.md) and [deploy/README.md](deploy/README.
 
 `Yanked` listings show a warning badge; `Tombstone` takedowns stay hidden from HTML pages and disable `srx plugin add`.
 
+## Install (`0.0.1`)
+
+Pre-GA `0.0.1` binaries, manifests, and multi-arch OCI images ship on every supported channel.
+
+| Channel | Command |
+| :--- | :--- |
+| **Homebrew** | `brew tap Tantrh/tap && brew install Tantrh/tap/srx-hub` |
+| **Scoop (Windows)** | `scoop bucket add sharbh https://github.com/Tantrh/scoop-bucket && scoop install sharbh/srx-hub` |
+| **Verified POSIX Installer** | `curl -fsSL https://sharbh.dev/install.sh \| sh -s -- --tool hub` |
+| **Verified PowerShell Installer** | `iwr -useb https://sharbh.dev/install.ps1 \| iex` (pass `-Tool hub`) |
+| **Nix Flake** | `nix run github:Tantrh/hub -- --version` (or `github:Tantrh/packages#srx-hub`) |
+| **WinGet, AUR, Chocolatey** | Manifests live at [Tantrh/packages](https://github.com/Tantrh/packages) |
+| **`cargo-binstall`** | `[package.metadata.binstall]` in `Cargo.toml` |
+| **OCI Container (`linux/amd64`, `arm64`)** | `docker run --rm ghcr.io/tantrh/hub:0.0.1 --version` |
+
+Verify `SHA256SUMS.sig` with OpenSSH and `.srx/allowed_signers` (principal `sarvex@hub`), or verify SLSA v1 provenance:
+
+```sh
+ssh-keygen -Y verify -f .srx/allowed_signers -I sarvex@hub -n file -s SHA256SUMS.sig < SHA256SUMS
+gh attestation verify <archive-file> --repo Tantrh/hub
+gh attestation verify oci://ghcr.io/tantrh/hub:0.0.1 --owner Tantrh
+```
+
 ## Quick Start
 
 Generate a `0600` CSPRNG Ed25519 signing seed inside `./keys` without printing the secret:
