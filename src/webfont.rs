@@ -90,7 +90,7 @@ const fn unix_o_nofollow() -> i32 {
     }
     #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
     {
-        0x1_0000
+        0o100000
     }
     #[cfg(all(
         target_os = "linux",
@@ -521,6 +521,7 @@ fn parse_web_manifest(text: &str) -> Result<Vec<ManifestSubsetEntry>, HubError> 
         ));
     }
     let mut entries = Vec::new();
+    let mut in_subset = false;
     let mut cur_filename: Option<String> = None;
     let mut cur_family: Option<String> = None;
     let mut cur_weight: Option<u16> = None;
@@ -528,7 +529,8 @@ fn parse_web_manifest(text: &str) -> Result<Vec<ManifestSubsetEntry>, HubError> 
     let mut cur_range: Option<String> = None;
     let mut cur_sha: Option<String> = None;
 
-    let flush = |filename: &mut Option<String>,
+    let flush = |active: bool,
+                 filename: &mut Option<String>,
                  family: &mut Option<String>,
                  weight: &mut Option<u16>,
                  style: &mut Option<String>,
@@ -536,9 +538,12 @@ fn parse_web_manifest(text: &str) -> Result<Vec<ManifestSubsetEntry>, HubError> 
                  sha: &mut Option<String>,
                  out: &mut Vec<ManifestSubsetEntry>|
      -> Result<(), HubError> {
-        let Some(fname) = filename.take() else {
+        if !active {
             return Ok(());
-        };
+        }
+        let fname = filename
+            .take()
+            .ok_or_else(|| invalid("[[subset]] block missing filename."))?;
         validate_single_subset_filename(&fname)?;
         let fam = family
             .take()
@@ -567,7 +572,10 @@ fn parse_web_manifest(text: &str) -> Result<Vec<ManifestSubsetEntry>, HubError> 
         let sh = sha
             .take()
             .ok_or_else(|| invalid(format!("'{fname}' missing sha256.")))?;
-        if sh.len() != 64 || !sh.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if sh.len() != 64
+            || !sh.bytes().all(|b| b.is_ascii_hexdigit())
+            || sh.bytes().all(|b| b == b'0')
+        {
             return Err(invalid(format!("'{fname}' has invalid sha256 digest.")));
         }
         out.push(ManifestSubsetEntry {
@@ -585,6 +593,7 @@ fn parse_web_manifest(text: &str) -> Result<Vec<ManifestSubsetEntry>, HubError> 
         let line = raw.split('#').next().unwrap_or("").trim();
         if line == "[[subset]]" {
             flush(
+                in_subset,
                 &mut cur_filename,
                 &mut cur_family,
                 &mut cur_weight,
@@ -593,28 +602,79 @@ fn parse_web_manifest(text: &str) -> Result<Vec<ManifestSubsetEntry>, HubError> 
                 &mut cur_sha,
                 &mut entries,
             )?;
+            in_subset = true;
             continue;
         }
         if let Some((k, v)) = line.split_once('=') {
             let key = k.trim();
             let val = v.trim().trim_matches('"');
+            if matches!(
+                key,
+                "filename" | "family" | "weight" | "style" | "unicode_range" | "sha256"
+            ) && !in_subset
+            {
+                return Err(invalid(format!(
+                    "web-manifest.toml key '{key}' outside [[subset]] block."
+                )));
+            }
             match key {
-                "filename" => cur_filename = Some(val.to_owned()),
-                "family" => cur_family = Some(val.to_owned()),
+                "filename" => {
+                    if cur_filename.is_some() {
+                        return Err(invalid(
+                            "web-manifest.toml duplicate key 'filename' in [[subset]] block.",
+                        ));
+                    }
+                    cur_filename = Some(val.to_owned());
+                }
+                "family" => {
+                    if cur_family.is_some() {
+                        return Err(invalid(
+                            "web-manifest.toml duplicate key 'family' in [[subset]] block.",
+                        ));
+                    }
+                    cur_family = Some(val.to_owned());
+                }
                 "weight" => {
+                    if cur_weight.is_some() {
+                        return Err(invalid(
+                            "web-manifest.toml duplicate key 'weight' in [[subset]] block.",
+                        ));
+                    }
                     let parsed = val
                         .parse::<u16>()
                         .map_err(|_| invalid(format!("Invalid font weight '{val}'.")))?;
                     cur_weight = Some(parsed);
                 }
-                "style" => cur_style = Some(val.to_owned()),
-                "unicode_range" => cur_range = Some(val.to_owned()),
-                "sha256" => cur_sha = Some(val.to_owned()),
+                "style" => {
+                    if cur_style.is_some() {
+                        return Err(invalid(
+                            "web-manifest.toml duplicate key 'style' in [[subset]] block.",
+                        ));
+                    }
+                    cur_style = Some(val.to_owned());
+                }
+                "unicode_range" => {
+                    if cur_range.is_some() {
+                        return Err(invalid(
+                            "web-manifest.toml duplicate key 'unicode_range' in [[subset]] block.",
+                        ));
+                    }
+                    cur_range = Some(val.to_owned());
+                }
+                "sha256" => {
+                    if cur_sha.is_some() {
+                        return Err(invalid(
+                            "web-manifest.toml duplicate key 'sha256' in [[subset]] block.",
+                        ));
+                    }
+                    cur_sha = Some(val.to_owned());
+                }
                 _ => {}
             }
         }
     }
     flush(
+        in_subset,
         &mut cur_filename,
         &mut cur_family,
         &mut cur_weight,
@@ -871,6 +931,28 @@ mod tests {
             "[[subset]]\nfilename = \"a.ttf\"\nfamily = \"Sharbh Mono Nerd Font\"\nweight = 400\nstyle = \"normal\"\nunicode_range = \"U+0020-007E, U+00??, U+2500\"\nsha256 = \"{sha}\"\n"
         );
         assert!(parse_web_manifest(&wildcard_and_multi).is_ok());
+
+        let dup_key = format!(
+            "[[subset]]\nfilename = \"a.ttf\"\nfamily = \"Test\"\nweight = 400\nstyle = \"normal\"\nunicode_range = \"U+0020-007E\"\nsha256 = \"{sha}\"\nsha256 = \"{}\"\n",
+            "b".repeat(64)
+        );
+        assert!(parse_web_manifest(&dup_key).is_err());
+
+        let missing_filename = format!(
+            "[[subset]]\nfamily = \"Test\"\nweight = 400\nstyle = \"normal\"\nunicode_range = \"U+0020-007E\"\nsha256 = \"{sha}\"\n"
+        );
+        assert!(parse_web_manifest(&missing_filename).is_err());
+
+        let stray_key = format!(
+            "filename = \"a.ttf\"\n[[subset]]\nfilename = \"b.ttf\"\nfamily = \"Test\"\nweight = 400\nstyle = \"normal\"\nunicode_range = \"U+0020-007E\"\nsha256 = \"{sha}\"\n"
+        );
+        assert!(parse_web_manifest(&stray_key).is_err());
+
+        let zero_sha = format!(
+            "[[subset]]\nfilename = \"a.ttf\"\nfamily = \"Test\"\nweight = 400\nstyle = \"normal\"\nunicode_range = \"U+0020-007E\"\nsha256 = \"{}\"\n",
+            "0".repeat(64)
+        );
+        assert!(parse_web_manifest(&zero_sha).is_err());
     }
 
     #[test]
