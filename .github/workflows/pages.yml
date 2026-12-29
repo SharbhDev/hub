@@ -366,7 +366,7 @@ jobs:
             local status=""
             local attempt
             for attempt in 1 2 3 4 5 6; do
-              if body=$(curl -fsSL "$target" 2>/dev/null); then
+              if body=$(curl -fsSL -H "Cache-Control: no-cache" "$target" 2>/dev/null); then
                 printf '%s' "$body"
                 return 0
               fi
@@ -427,12 +427,27 @@ jobs:
               grep -q "<svg" <<< "$mark_body"
               llms_body=$(fetch_with_retry "${url}llms.txt")
               grep -qE "Sharbh (Trinity|Vyuha)" <<< "$llms_body"
-              root_html=$(fetch_with_retry "$url")
-              css_path=$(grep -oE "/style-[0-9a-f]+\.css" <<< "$root_html" | head -n 1)
-              test -n "$css_path"
-              css_body=$(fetch_with_retry "${url%/}${css_path}")
-              grep -q "@font-face" <<< "$css_body"
-              grep -q "Sharbh Mono Nerd Font" <<< "$css_body"
+              root_html=""
+              css_path=""
+              css_body=""
+              css_ok=0
+              for attempt in 1 2 3 4 5 6; do
+                root_html=$(fetch_with_retry "$url")
+                css_path=$(grep -oE "/style-[0-9a-f]+\.css" <<< "$root_html" | head -n 1 || true)
+                if [ -n "$css_path" ] && css_body=$(curl -fsSL -H "Cache-Control: no-cache" "${url%/}${css_path}" 2>/dev/null); then
+                  if grep -q "@font-face" <<< "$css_body" && grep -q "Sharbh Mono Nerd Font" <<< "$css_body"; then
+                    echo "Verified stylesheet ${url%/}${css_path} on attempt ${attempt}"
+                    css_ok=1
+                    break
+                  fi
+                fi
+                echo "::warning::Stale HTML/CSS pair on ${url} (${css_path:-missing}) attempt ${attempt}/6; re-fetching HTML and CSS in 5s" >&2
+                sleep 5
+              done
+              if [ "$css_ok" -ne 1 ]; then
+                echo "::error::Failed to verify matching HTML/CSS pair on ${url} (last css_path=${css_path:-missing})" >&2
+                exit 1
+              fi
               woff_path=$(grep -oE "/fonts/[^'\" )]+\.woff" <<< "$css_body" | head -n 1)
               test -n "$woff_path"
               woff_ok=0
