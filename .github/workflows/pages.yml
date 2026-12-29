@@ -356,8 +356,45 @@ jobs:
 
       - name: Smoke-check all 8 live Trinity Hub, Marketplace, and App origins
         if: steps.cf.outputs.configured == 'true'
+        shell: bash
         run: |
           set -euo pipefail
+
+          fetch_with_retry() {
+            local target="$1"
+            local body=""
+            local status=""
+            local attempt
+            for attempt in 1 2 3 4 5 6; do
+              if body=$(curl -fsSL "$target" 2>/dev/null); then
+                printf '%s' "$body"
+                return 0
+              fi
+              status=$(curl -sS -o /dev/null -w "%{http_code}" "$target" 2>/dev/null || echo "ERR")
+              echo "::warning::GET ${target} failed (HTTP ${status}) on attempt ${attempt}/6; retrying in 5s" >&2
+              sleep 5
+            done
+            echo "::error::GET ${target} failed after 6 attempts (last HTTP ${status})" >&2
+            return 1
+          }
+
+          head_with_retry() {
+            local target="$1"
+            local hdrs=""
+            local attempt
+            for attempt in 1 2 3 4 5 6; do
+              hdrs=$(curl -sSI "$target" || true)
+              if echo "$hdrs" | grep -qiE "^HTTP/.* 200"; then
+                printf '%s' "$hdrs"
+                return 0
+              fi
+              echo "::warning::HEAD ${target} did not return 200 on attempt ${attempt}/6; retrying in 5s" >&2
+              sleep 5
+            done
+            echo "::error::HEAD ${target} failed after 6 attempts" >&2
+            return 1
+          }
+
           for url in \
             "https://hub.sharbh.dev/" \
             "https://market.sharbh.dev/" \
@@ -380,20 +417,20 @@ jobs:
             if [ "$ok" -ne 1 ]; then
               echo "::warning::Timed out waiting for ${url} CSP/200"
             else
-              robots_body=$(curl -fsSL "${url}robots.txt")
+              robots_body=$(fetch_with_retry "${url}robots.txt")
               grep -q "Sitemap:" <<< "$robots_body"
-              sitemap_body=$(curl -fsSL "${url}sitemap.xml")
+              sitemap_body=$(fetch_with_retry "${url}sitemap.xml")
               grep -q "<urlset" <<< "$sitemap_body"
-              feed_body=$(curl -fsSL "${url}feed.xml")
+              feed_body=$(fetch_with_retry "${url}feed.xml")
               grep -q "<feed" <<< "$feed_body"
-              mark_body=$(curl -fsSL "${url}mark.svg")
+              mark_body=$(fetch_with_retry "${url}mark.svg")
               grep -q "<svg" <<< "$mark_body"
-              llms_body=$(curl -fsSL "${url}llms.txt")
+              llms_body=$(fetch_with_retry "${url}llms.txt")
               grep -qE "Sharbh (Trinity|Vyuha)" <<< "$llms_body"
-              root_html=$(curl -fsSL "$url")
+              root_html=$(fetch_with_retry "$url")
               css_path=$(grep -oE "/style-[0-9a-f]+\.css" <<< "$root_html" | head -n 1)
               test -n "$css_path"
-              css_body=$(curl -fsSL "${url%/}${css_path}")
+              css_body=$(fetch_with_retry "${url%/}${css_path}")
               grep -q "@font-face" <<< "$css_body"
               grep -q "Sharbh Mono Nerd Font" <<< "$css_body"
               woff_path=$(grep -oE "/fonts/[^'\" )]+\.woff" <<< "$css_body" | head -n 1)
@@ -411,15 +448,13 @@ jobs:
               test "$woff_ok" -eq 1
               case "$url" in
                 https://market.*)
-                  market_body=$(curl -fsSL "$url")
-                  grep -q "pkg-card" <<< "$market_body"
-                  grep -q 'class="catalog-bar"' <<< "$market_body"
-                  ! grep -q 'class="apple-hero"' <<< "$market_body"
+                  grep -q "pkg-card" <<< "$root_html"
+                  grep -q 'class="catalog-bar"' <<< "$root_html"
+                  ! grep -q 'class="apple-hero"' <<< "$root_html"
                   ;;
                 https://hub.*)
-                  hub_body=$(curl -fsSL "$url")
-                  grep -q 'class="catalog-bar"' <<< "$hub_body"
-                  ! grep -q 'class="apple-hero"' <<< "$hub_body"
+                  grep -q 'class="catalog-bar"' <<< "$root_html"
+                  ! grep -q 'class="apple-hero"' <<< "$root_html"
                   ;;
               esac
               case "$url" in
@@ -451,16 +486,14 @@ jobs:
                   ;;
               esac
               if [ -n "$obj_url" ]; then
-                obj_hdrs=$(curl -sSI "$obj_url")
-                grep -qiE "^HTTP/.* 200" <<< "$obj_hdrs"
+                obj_hdrs=$(head_with_retry "$obj_url")
                 grep -qi "x-content-type-options: nosniff" <<< "$obj_hdrs"
                 echo "Verified signed object mirror ${obj_url}"
               fi
               if [ -n "$pkg_url" ]; then
-                pkg_hdrs=$(curl -sSI "$pkg_url")
-                grep -qiE "^HTTP/.* 200" <<< "$pkg_hdrs"
+                pkg_hdrs=$(head_with_retry "$pkg_url")
                 grep -qi "connect-src 'none'" <<< "$pkg_hdrs"
-                pkg_body=$(curl -fsSL "$pkg_url")
+                pkg_body=$(fetch_with_retry "$pkg_url")
                 grep -q "srx plugin add" <<< "$pkg_body"
                 grep -q "Verified Signed Source" <<< "$pkg_body"
                 ! grep -qi "<script" <<< "$pkg_body"
@@ -468,7 +501,7 @@ jobs:
                 echo "Verified package detail ${pkg_url}"
               fi
               if [ "$url" = "https://market.sharbh.dev/" ]; then
-                pol_body=$(curl -fsSL "${url}p/policies-cedar-airgap-default/")
+                pol_body=$(fetch_with_retry "${url}p/policies-cedar-airgap-default/")
                 grep -q "Verified Signed Source" <<< "$pol_body"
                 grep -qE "forbid[[:space:]]*\(" <<< "$pol_body"
                 ! grep -qi "<script" <<< "$pol_body"
