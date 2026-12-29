@@ -65,6 +65,7 @@ const UNIX_O_NONBLOCK: i32 = 0;
 pub const BEP52_BLOCK_BYTES: u32 = 16 * 1024;
 /// Maximum permitted WebSeed piece length (`4 MiB`), matching `srx-sandbox`.
 pub const MAX_WEBSEED_PIECE_BYTES: u32 = 4 * 1024 * 1024;
+const MAX_WEBSEED_PIECES: usize = 16_384;
 const MAX_MIRROR_URL_BYTES: usize = 2048;
 
 /// JSON manifest emitted by `srx-hub webseed-hash` for `srx hub webseed-pull`.
@@ -166,15 +167,35 @@ fn is_valid_public_host(host: &str) -> bool {
     {
         return false;
     }
-    host.split('.').all(|label| {
-        !label.is_empty()
-            && label.len() <= 63
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label
+    let mut last_label = "";
+    for label in host.split('.') {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    })
+        {
+            return false;
+        }
+        last_label = label;
+    }
+    !last_label.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn ensure_no_symlink_parent(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Ok(meta) = fs::symlink_metadata(parent)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+    {
+        return Err(format!(
+            "parent path '{}' must not be a symlink",
+            parent.display()
+        ));
+    }
+    Ok(())
 }
 
 fn hex_nibble(b: u8) -> Option<u8> {
@@ -300,6 +321,7 @@ pub fn hash_file_bep52(
     if let Some(url) = mirror_url {
         validate_mirror_url(url)?;
     }
+    ensure_no_symlink_parent(path)?;
     let meta = fs::symlink_metadata(path)
         .map_err(|e| format!("cannot stat file '{}': {e}", path.display()))?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -343,9 +365,11 @@ pub fn hash_file_bep52(
     loop {
         let mut filled = 0usize;
         while filled < buf.len() {
-            let n = file
-                .read(&mut buf[filled..])
-                .map_err(|e| format!("read error on '{}': {e}", path.display()))?;
+            let n = match file.read(&mut buf[filled..]) {
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(format!("read error on '{}': {e}", path.display())),
+            };
             if n == 0 {
                 break;
             }
@@ -353,6 +377,11 @@ pub fn hash_file_bep52(
         }
         if filled == 0 {
             break;
+        }
+        if decoded_pieces.len() >= MAX_WEBSEED_PIECES {
+            return Err(format!(
+                "file exceeds maximum supported piece count ({MAX_WEBSEED_PIECES})"
+            ));
         }
         let piece = &buf[..filled];
         linear.update(piece);
@@ -426,6 +455,22 @@ mod tests {
                 panic!("symlink failed: {e}");
             }
             assert!(hash_file_bep52(&link, BEP52_BLOCK_BYTES, None).is_err());
+
+            let real_sub = dir.join("real_sub");
+            if let Err(e) = fs::create_dir_all(&real_sub) {
+                panic!("mkdir real_sub failed: {e}");
+            }
+            let nested = real_sub.join("nested.bin");
+            if let Err(e) = fs::write(&nested, b"nested") {
+                panic!("write nested failed: {e}");
+            }
+            let link_dir = dir.join("link_sub");
+            if let Err(e) = std::os::unix::fs::symlink(&real_sub, &link_dir) {
+                panic!("symlink dir failed: {e}");
+            }
+            assert!(
+                hash_file_bep52(&link_dir.join("nested.bin"), BEP52_BLOCK_BYTES, None).is_err()
+            );
         }
 
         let _ = fs::remove_dir_all(&dir);
@@ -467,6 +512,11 @@ mod tests {
             "https://100.64.0.1/demo.bin",
             "https://0.0.0.1/demo.bin",
             "https://240.0.0.1/demo.bin",
+            "https://127.1/demo.bin",
+            "https://127.0.1/demo.bin",
+            "https://0177.0.0.1/demo.bin",
+            "https://0x7f.0.0.1/demo.bin",
+            "https://169.254.43518/latest/meta-data",
             "https://hub.sharbh.dev:0/demo.bin",
             "https://hub.sharbh.dev:0443/demo.bin",
             "https://hub.sharbh.dev:70000/demo.bin",

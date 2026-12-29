@@ -71,6 +71,22 @@ fn is_valid_host_label(label: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
+fn is_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    !ip.is_private()
+        && !ip.is_loopback()
+        && !ip.is_link_local()
+        && !ip.is_broadcast()
+        && !ip.is_documentation()
+        && !ip.is_unspecified()
+        && !ip.is_multicast()
+        && o[0] != 0
+        && !(o[0] == 100 && (64..=127).contains(&o[1]))
+        && !(o[0] == 192 && o[1] == 0 && o[2] == 0)
+        && !(o[0] == 198 && matches!(o[1], 18 | 19))
+        && o[0] < 240
+}
+
 fn is_valid_host(host: &str) -> bool {
     if host.is_empty() || host.len() > MAX_HOST_BYTES || !host.bytes().all(|b| b.is_ascii_graphic())
     {
@@ -89,10 +105,30 @@ fn is_valid_host(host: &str) -> bool {
         }
         None => host,
     };
-    !name.is_empty()
-        && !name.starts_with('.')
-        && !name.ends_with('.')
-        && name.split('.').all(is_valid_host_label)
+    if name.is_empty() || name.starts_with('.') || name.ends_with('.') {
+        return false;
+    }
+    if let Ok(v4) = name.parse::<std::net::Ipv4Addr>() {
+        return is_public_ipv4(v4);
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".home.arpa")
+        || !lower.contains('.')
+    {
+        return false;
+    }
+    let mut last_label = "";
+    for label in name.split('.') {
+        if !is_valid_host_label(label) {
+            return false;
+        }
+        last_label = label;
+    }
+    !last_label.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn hex_nibble(b: u8) -> Option<u8> {
@@ -233,6 +269,7 @@ pub fn presign_r2_get_url(req: &SigV4PresignRequest<'_>) -> Result<String, SigV4
     if !is_valid_amz_date(req.amz_date) {
         return Err(SigV4Error::InvalidField { field: "amz_date" });
     }
+    let host_lower = req.host.to_ascii_lowercase();
     let date_stamp = &req.amz_date[..8];
     let scope = format!("{date_stamp}/{}/{}/aws4_request", req.region, req.service);
     let credential = format!("{}/{scope}", req.access_key_id);
@@ -244,7 +281,7 @@ pub fn presign_r2_get_url(req: &SigV4PresignRequest<'_>) -> Result<String, SigV4
     );
     let canonical_request = format!(
         "GET\n{}\n{}\nhost:{}\n\nhost\nUNSIGNED-PAYLOAD",
-        req.path, canonical_query, req.host
+        req.path, canonical_query, host_lower
     );
     let req_hash = hex_lower(&Sha256::digest(canonical_request.as_bytes()));
     let string_to_sign = format!(
@@ -264,7 +301,7 @@ pub fn presign_r2_get_url(req: &SigV4PresignRequest<'_>) -> Result<String, SigV4
 
     Ok(format!(
         "https://{}{}?{}&X-Amz-Signature={}",
-        req.host, req.path, canonical_query, signature
+        host_lower, req.path, canonical_query, signature
     ))
 }
 
@@ -336,6 +373,17 @@ mod tests {
             "example.com:0443",
             "example.com:70000",
             "example.com\u{200B}",
+            "localhost",
+            "sub.localhost",
+            "box.local",
+            "meta.internal",
+            "nas.home.arpa",
+            "127.0.0.1",
+            "169.254.169.254",
+            "10.0.0.1",
+            "127.1",
+            "0177.0.0.1",
+            "169.254.43518",
         ] {
             let req = SigV4PresignRequest {
                 host: bad_host,
@@ -442,5 +490,15 @@ mod tests {
                 "date should be rejected: {bad_date:?}"
             );
         }
+
+        let upper_host = SigV4PresignRequest {
+            host: "Bucket.R2.CloudflareStorage.COM:443",
+            ..base
+        };
+        assert_eq!(
+            presign_r2_get_url(&upper_host),
+            presign_r2_get_url(&base),
+            "SigV4 must canonicalize host to lowercase"
+        );
     }
 }
